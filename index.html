@@ -2,13 +2,11 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>CyberKavach — Check, Report & Learn about Cyber Fraud</title>
   <meta name="description" content="Check suspicious links and messages, report cyber fraud and learn to spot scams — in English and Hindi.">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 4 8 13v17c0 15 10 26 24 30 14-4 24-15 24-30V13z' fill='%231d4ed8'/%3E%3Cpath d='m22 32 7 7 14-15' stroke='white' stroke-width='6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Devanagari:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <meta name="theme-color" content="#0D3A2B">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath d='M20 2.5 5 8v10.4C5 27.6 11.2 34.8 20 37.5c8.8-2.7 15-9.9 15-19.1V8Z' fill='%230D3A2B'/%3E%3Crect x='3' y='16' width='34' height='7.5' rx='2' transform='rotate(-8 20 20)' fill='%23F4B23A'/%3E%3Cpath d='m14.5 26.5 3.6 3.4 7.4-8' fill='none' stroke='%23F1F3EC' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -16,48 +14,72 @@
 
   <header class="topbar">
     <div class="wrap topbar-inner">
-      <a href="#/" class="brand" aria-label="CyberKavach home">
-        <svg viewBox="0 0 64 64" width="30" height="30" aria-hidden="true">
-          <path d="M32 4 8 13v17c0 15 10 26 24 30 14-4 24-15 24-30V13z" fill="#3b82f6"/>
-          <path d="m22 32 7 7 14-15" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-        <span>Cyber<b>Kavach</b></span>
+      <a href="#/" class="brand" aria-label="CyberKavach">
+        <span data-mark></span>
+        <span class="brand-word">Cyber<span>Kavach</span></span>
       </a>
 
-      <button id="menuBtn" class="menu-btn" aria-expanded="false" aria-controls="nav">
-        <span aria-hidden="true">☰</span><span class="sr-only" data-i18n="menu">Menu</span>
-      </button>
-
-      <nav id="nav" aria-label="Main">
+      <nav id="nav" class="nav" aria-label="Main">
         <a href="#/" data-route="home" data-i18n="nav_home">Home</a>
         <a href="#/check" data-route="check" data-i18n="nav_check">Check</a>
         <a href="#/report" data-route="report" data-i18n="nav_report">Report</a>
         <a href="#/track" data-route="track" data-i18n="nav_track">Track</a>
         <a href="#/learn" data-route="learn" data-i18n="nav_learn">Learn</a>
-        <a href="#/admin" data-route="admin" data-i18n="nav_admin">Admin</a>
+        <a href="#/admin" data-route="admin" data-i18n="nav_admin" class="nav-admin">Admin</a>
       </nav>
 
-      <button id="langBtn" class="lang-btn" type="button">हिंदी</button>
+      <button id="langBtn" class="lang-btn" type="button">
+        <span class="lang-glyph" aria-hidden="true">अ<i>/</i>A</span>
+        <span class="lang-label">हिंदी</span>
+      </button>
     </div>
   </header>
 
   <div id="dbBanner" class="banner" role="note"></div>
 
-  <main id="view" class="wrap" tabindex="-1"></main>
+  <main id="view" tabindex="-1"></main>
 
-  <footer class="footer">
-    <div class="wrap">
-      <p class="help"><b data-i18n="footer_help">Cyber Crime Helpline: 1930 · cybercrime.gov.in</b></p>
-      <p class="small" data-i18n="footer_disclaimer"></p>
+  <footer class="footer on-dark">
+    <div class="footer-art" data-guilloche></div>
+    <div class="wrap footer-inner">
+      <div class="footer-brand">
+        <a href="#/" class="brand" aria-label="CyberKavach"><span data-mark></span><span class="brand-word">Cyber<span>Kavach</span></span></a>
+        <p class="footer-tag" data-i18n="footer_tag"></p>
+      </div>
+      <nav class="footer-nav" data-i18n-aria="footer_nav_label">
+        <a href="#/check" data-i18n="nav_check">Check</a>
+        <a href="#/report" data-i18n="nav_report">Report</a>
+        <a href="#/track" data-i18n="nav_track">Track</a>
+        <a href="#/learn" data-i18n="nav_learn">Learn</a>
+        <a href="#/progress" data-i18n="view_progress">My progress</a>
+        <a href="#/admin" data-i18n="footer_admin">Reviewer login</a>
+      </nav>
+      <div class="footer-help">
+        <a class="footer-1930" href="tel:1930"><span>1930</span><small data-i18n="footer_helpline">National Cyber Crime Helpline</small></a>
+        <a class="footer-portal" href="https://cybercrime.gov.in" target="_blank" rel="noopener">cybercrime.gov.in</a>
+      </div>
+      <p class="footer-legal"><span data-i18n="footer_disclaimer"></span> <span class="footer-track" data-i18n="home_badge"></span></p>
     </div>
   </footer>
 
-  <!-- Order matters: config → text → content → rules → database → app -->
+  <nav id="tabbar" class="tabbar" data-i18n-aria="tabbar_label">
+    <a href="#/" data-route="home"><span data-icon="home"></span><b data-i18n="nav_home">Home</b></a>
+    <a href="#/check" data-route="check"><span data-icon="scan"></span><b data-i18n="nav_check">Check</b></a>
+    <a href="#/report" data-route="report"><span data-icon="report"></span><b data-i18n="nav_report">Report</b></a>
+    <a href="#/track" data-route="track"><span data-icon="track"></span><b data-i18n="nav_track">Track</b></a>
+    <a href="#/learn" data-route="learn"><span data-icon="learn"></span><b data-i18n="nav_learn">Learn</b></a>
+  </nav>
+
+  <div id="tip" class="tip" role="tooltip" hidden></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <!-- Order matters: config → text → content → rules → database → icons → app -->
   <script src="js/firebase-config.js"></script>
   <script src="js/i18n.js"></script>
   <script src="js/content.js"></script>
   <script src="js/rules.js"></script>
   <script src="js/db.js"></script>
+  <script src="js/icons.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>
