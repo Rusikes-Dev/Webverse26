@@ -14,7 +14,8 @@ const view = () => document.getElementById('view');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-const STATUSES = ['submitted', 'under_review', 'in_progress', 'resolved', 'closed'];
+const STATUSES = ['submitted', 'under_review', 'in_progress', 'resolved', 'closed', 'cleared'];
+const VERDICTS = ['suspicious', 'legitimate', 'inconclusive'];
 const CATEGORIES = ['upi', 'banking', 'phishing', 'otp', 'job', 'shopping', 'impersonation', 'social', 'other'];
 const FLOW = ['submitted', 'under_review', 'in_progress', 'resolved'];
 
@@ -93,12 +94,14 @@ const routes = [
   [/^#?\/?$/, renderHome, 'home'],
   [/^#\/check$/, renderCheck, 'check'],
   [/^#\/report$/, renderReport, 'report'],
+  [/^#\/review$/, renderReviewRequest, 'check'],
   [/^#\/track(?:\/([\w-]+))?$/, renderTrack, 'track'],
   [/^#\/learn$/, renderLearn, 'learn'],
   [/^#\/learn\/(\w+)$/, renderModule, 'learn'],
   [/^#\/quiz\/(\w+)$/, renderQuiz, 'learn'],
   [/^#\/progress$/, renderProgress, 'learn'],
   [/^#\/admin$/, renderAdmin, 'admin'],
+  [/^#\/admin\/defence$/, renderDefence, 'admin'],
   [/^#\/admin\/([\w-]+)$/, renderAdminReport, 'admin']
 ];
 
@@ -567,9 +570,92 @@ function showResult(res, animate) {
       ${body}
       ${liveHtml(res)}
       ${next.length ? `<h3 class="panel-title" style="margin-top:32px">${t('next_steps')}</h3><div class="next" style="margin-top:0">${next.join('')}</div>` : ''}
+      ${res.score > 0 ? `
+      <div class="dispute">
+        <span class="dispute-ic">${icon('userCheck')}</span>
+        <div><b>${t('dispute_title')}</b><p>${t('dispute_text')}</p></div>
+        <a class="btn ghost" href="#/review">${t('dispute_btn')}</a>
+      </div>` : ''}
       <p class="disclaimer">${icon('info')}<span>${t('result_disclaimer')}</span></p>
     </section>`;
   $$('mark.hl[title]', box).forEach(m => m.removeAttribute('title'));
+}
+
+
+/* =========================================================
+   PHASE 2 — FALSE POSITIVES & MANUAL REVIEW
+   The automated (rule-based) result is frozen when a report is
+   filed. A reviewer's decision is stored separately next to it,
+   so the two can always be compared — nothing is overwritten.
+   ========================================================= */
+const verdictBadge = (v, cls = '') => `<span class="vbadge v-${esc(v)} ${cls}">${icon(v === 'legitimate' ? 'check' : v === 'suspicious' ? 'alert' : 'info')}<span>${t('verdict_' + v)}</span></span>`;
+const pendingBadge = (cls = '') => `<span class="vbadge v-pending ${cls}">${icon('userCheck')}<span>${t('verdict_pending')}</span></span>`;
+const levelChip = a => `<span class="achip lvl-${esc(a.level)}"><i aria-hidden="true"></i><b>${t('risk_' + a.level)}</b><span>${esc(a.score)}/100</span></span>`;
+
+// Which defence panel a case belongs to. Only a manual "legitimate" clears a case.
+const defenceSide = r => (r.review && r.review.verdict === 'legitimate' ? 'jarvis' : 'ultron');
+const ultronGroup = r => (!r.review ? 'awaiting' : r.review.verdict === 'inconclusive' ? 'inconclusive' : 'suspicious');
+const isOpenCase = r => !['resolved', 'closed', 'cleared'].includes(r.status);
+const autoFlagged = a => a && a.score >= 30;
+
+// How the automated result and the manual review relate
+function comparison(r) {
+  const a = r.automated, v = r.review && r.review.verdict;
+  if (!a || !v) return null;
+  if (v === 'inconclusive') return 'inconclusive';
+  if (v === 'legitimate') return autoFlagged(a) ? 'false_positive' : 'agree_clean';
+  return autoFlagged(a) ? 'confirmed' : 'missed';
+}
+
+function autoBox(r) {
+  const a = r.automated;
+  return `
+  <section class="rbox rbox-auto">
+    <header class="rbox-head"><span class="rbox-ic">${icon('cpu')}</span><div><h3>${t('auto_title')}</h3>
+      <p>${a ? t('auto_meta', { n: a.ruleCount || Checker.RULE_COUNT, date: fmtDateTime(a.checkedAt) }) : t('auto_none_meta')}</p></div></header>
+    ${a ? `
+      <div class="rbox-verdict">${levelChip(a)}</div>
+      ${a.findings && a.findings.length
+        ? `<ul class="rbox-list">${a.findings.slice(0, 5).map(f => `<li><span class="w">+${esc(f.weight)}</span><span>${esc(L(f.title))}</span></li>`).join('')}</ul>`
+        : `<p class="muted small">${t('risk_none')}</p>`}
+      <p class="rbox-lock">${icon('lock')}<span>${t('auto_locked')}</span></p>`
+    : `<p class="muted small">${t('auto_none')}</p>`}
+  </section>`;
+}
+
+function manualBox(r) {
+  const rv = r.review, rq = r.reviewRequest;
+  let body;
+  if (rv) {
+    body = `<div class="rbox-verdict">${verdictBadge(rv.verdict)}</div>
+      <blockquote class="rbox-reason">${esc(rv.reason)}</blockquote>
+      <p class="rbox-meta">${t('reviewed_on', { date: fmtDateTime(rv.at) })}</p>
+      ${rq ? `<details class="rbox-req"><summary>${t('citizen_request')}</summary><blockquote class="rbox-reason">${esc(rq.reason)}</blockquote></details>` : ''}`;
+  } else if (rq) {
+    body = `<div class="rbox-verdict">${pendingBadge()}</div>
+      <p class="rbox-meta">${t('review_requested_on', { date: fmtDateTime(rq.at) })}</p>
+      <blockquote class="rbox-reason">${esc(rq.reason)}</blockquote>`;
+  } else {
+    body = `<div class="rbox-verdict"><span class="vbadge v-none"><span>${t('review_none')}</span></span></div><p class="muted small">${t('manual_none')}</p>`;
+  }
+  return `
+  <section class="rbox rbox-manual">
+    <header class="rbox-head"><span class="rbox-ic">${icon('userCheck')}</span><div><h3>${t('manual_title')}</h3><p>${t('manual_meta')}</p></div></header>
+    ${body}
+  </section>`;
+}
+
+function reviewPair(r) {
+  const c = comparison(r);
+  return `
+  <div class="rpair">${autoBox(r)}${manualBox(r)}</div>
+  ${c ? `<p class="rcompare rc-${c}">${icon(c === 'false_positive' || c === 'missed' ? 'alert' : c === 'inconclusive' ? 'info' : 'check')}<span>${t('cmp_' + c)}</span></p>` : ''}`;
+}
+
+// Remember a panel move for a few minutes so the Defence view can highlight it
+function markMoved(id, side) { try { sessionStorage.setItem('ck_moved', JSON.stringify({ id, side, at: Date.now() })); } catch (e) { /* storage off */ } }
+function recentMove() {
+  try { const m = JSON.parse(sessionStorage.getItem('ck_moved')); return m && Date.now() - m.at < 10 * 60 * 1000 ? m : null; } catch (e) { return null; }
 }
 
 /* =========================================================
@@ -757,7 +843,10 @@ function renderReport() {
         contact: $('#rContact').value.trim(),
         evidence, evidenceName,
         source: pre ? 'checker' : 'direct',
-        riskScore: pre ? pre.score : null
+        riskScore: pre ? pre.score : null,
+        kind: 'fraud',
+        automated: pre ? DB.snapshotOf(pre) : null,   // frozen copy of the automated result
+        reviewRequest: null
       });
       lastCheck = null;
       showReportSuccess(id);
@@ -770,13 +859,14 @@ function renderReport() {
   });
 }
 
-function showReportSuccess(id) {
+function showReportSuccess(id, kind = 'fraud') {
+  const isReview = kind === 'review';
   setView(`
   <div class="wrap page">
     <div class="receipt-wrap">
-      <div class="done-mark">${icon('check')}</div>
-      <h1>${t('report_success_title')}</h1>
-      <p>${t('report_success_text')}</p>
+      <div class="done-mark">${icon(isReview ? 'userCheck' : 'check')}</div>
+      <h1>${t(isReview ? 'rr_success_title' : 'report_success_title')}</h1>
+      <p>${t(isReview ? 'rr_success_text' : 'report_success_text')}</p>
 
       <div class="receipt">
         <div class="receipt-art">${guilloche({ opacity: .14 })}</div>
@@ -793,8 +883,9 @@ function showReportSuccess(id) {
       </div>
 
       <div class="receipt-foot">
+        ${isReview ? `<a href="#/check" class="linkbtn">${t('rr_back')}</a>` : `
         <div class="note warn" style="text-align:left">${icon('phone')}<p>${t('urgent_note')} <a href="tel:1930"><b>1930</b></a></p></div>
-        <a href="#/report" class="linkbtn" id="newReport">${t('btn_new_report')}</a>
+        <a href="#/report" class="linkbtn" id="newReport">${t('btn_new_report')}</a>`}
       </div>
     </div>
   </div>`);
@@ -806,7 +897,74 @@ function showReportSuccess(id) {
       toast(t('copy_manual'), 'info');
     }
   });
-  $('#newReport').addEventListener('click', e => { e.preventDefault(); renderReport(); window.scrollTo(0, 0); });
+  if (!isReview) $('#newReport').addEventListener('click', e => { e.preventDefault(); renderReport(); window.scrollTo(0, 0); });
+}
+
+/* ---------- Request a review of a checker result ---------- */
+function renderReviewRequest() {
+  const res = lastCheck;
+  if (!res || !res.score) {
+    setView(`<div class="wrap page"><a class="back" href="#/check">${icon('arrowLeft')}${t('rr_back')}</a>
+      <div class="empty">${icon('info')}<p>${t('rr_none')}</p></div></div>`);
+    return;
+  }
+  const snap = DB.snapshotOf(res);
+  setView(`
+  <div class="wrap page">
+    <a class="back" href="#/check">${icon('arrowLeft')}${t('rr_back')}</a>
+    <header class="page-head">
+      <h1>${t('rr_title')}</h1>
+      <p>${t('rr_sub')}</p>
+    </header>
+    <div class="rr-layout">
+      <form class="slip" id="rrForm" novalidate>
+        <h2 class="sub-title">${t('rr_message')}</h2>
+        <div class="desc-box" style="margin-bottom:22px">${esc(res.text)}</div>
+        <div class="field">
+          <label for="rrReason">${t('rr_reason')}<span class="req" aria-hidden="true">*</span></label>
+          <textarea id="rrReason" rows="5" maxlength="1000" required aria-describedby="rrHint rrErr" placeholder="${esc(t('rr_reason_ph'))}"></textarea>
+          <span class="hint" id="rrHint">${t('rr_reason_hint')}</span>
+          <p class="field-error" id="rrErr" hidden>${icon('alert')}<span>${t('err_rr_reason')}</span></p>
+        </div>
+        <div class="field">
+          <label for="rrContact">${t('f_contact')}<span class="opt">${t('f_optional')}</span></label>
+          <input type="text" id="rrContact" autocomplete="email" maxlength="80">
+        </div>
+        <div class="form-submit">
+          <button type="submit" class="btn primary lg" id="rrSubmit">${icon('userCheck')}${t('rr_submit')}</button>
+        </div>
+      </form>
+      <aside>
+        ${autoBox({ automated: snap })}
+      </aside>
+    </div>
+  </div>`);
+
+  const reason = $('#rrReason');
+  reason.addEventListener('input', () => { if (reason.value.trim().length >= 10) { reason.removeAttribute('aria-invalid'); $('#rrErr').hidden = true; } });
+  $('#rrForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const why = reason.value.trim();
+    if (why.length < 10) { reason.setAttribute('aria-invalid', 'true'); $('#rrErr').hidden = false; reason.focus(); return; }
+    const btn = $('#rrSubmit'); btn.disabled = true; btn.classList.add('is-busy');
+    try {
+      const now = new Date().toISOString();
+      const id = await DB.addReport({
+        kind: 'review', source: 'checker',
+        category: MODULE_TO_CATEGORY[res.topModule] || 'other',
+        description: res.text.slice(0, 5000),
+        incidentDate: now.slice(0, 10), amount: 0, name: '',
+        contact: $('#rrContact').value.trim(),
+        evidence: null, evidenceName: '',
+        riskScore: res.score, automated: snap,
+        reviewRequest: { reason: why, at: now }
+      });
+      showReportSuccess(id, 'review');
+    } catch (ex) {
+      console.error(ex);
+      toast(t('error_generic'), 'warn'); btn.disabled = false; btn.classList.remove('is-busy');
+    }
+  });
 }
 
 /* =========================================================
@@ -814,16 +972,17 @@ function showReportSuccess(id) {
    ========================================================= */
 function journeyHtml(report) {
   const closed = report.status === 'closed';
-  const current = closed ? FLOW.length : FLOW.indexOf(report.status);
+  const flow = report.status === 'cleared' ? ['submitted', 'under_review', 'cleared'] : FLOW;
+  const current = closed ? flow.length : flow.indexOf(report.status);
   const notes = report.notes || [];
   const when = s => {
     if (s === 'submitted') return report.createdAt;
     const n = notes.find(x => x.status === s);
     return n ? n.at : null;
   };
-  const items = FLOW.map((s, i) => {
+  const items = flow.map((s, i) => {
     const done = i < current, cur = i === current;
-    const final = cur && s === 'resolved';
+    const final = cur && (s === 'resolved' || s === 'cleared');
     const w = (done || cur) ? when(s) : null;
     return `<li class="${done ? 'done' : cur ? 'current' : ''} ${final ? 'final' : ''}" ${cur ? 'aria-current="step"' : ''}>
       <span class="dot">${done || final ? icon('check') : i + 1}</span>
@@ -838,10 +997,15 @@ function journeyHtml(report) {
 function notesHtml(report) {
   const notes = (report.notes || []).slice().reverse();
   if (!notes.length) return `<div class="empty">${icon('info')}<p>${t('no_notes')}</p></div>`;
+  const entry = n => {
+    if (n.event === 'review_requested') return `<span class="ev">${icon('userCheck')}${t('ev_review_requested')}</span>${n.text ? `<blockquote class="ev-quote">${esc(n.text)}</blockquote>` : ''}`;
+    if (n.event === 'classified') return `<span class="ev-row">${verdictBadge(n.verdict, 'sm')}<span class="ev-label">${t('ev_classified')}</span>${statusBadge(n.status)}</span>${n.text ? `<p>${esc(n.text)}</p>` : ''}`;
+    return `${statusBadge(n.status)}${n.text ? `<p>${esc(n.text)}</p>` : ''}`;
+  };
   return `<ul class="log">${notes.map(n => `
     <li>
       <time datetime="${esc(n.at)}">${fmtDateTime(n.at)}</time>
-      <div>${statusBadge(n.status)}${n.text ? `<p>${esc(n.text)}</p>` : ''}</div>
+      <div>${entry(n)}</div>
     </li>`).join('')}</ul>`;
 }
 
@@ -900,11 +1064,33 @@ async function renderTrack(id) {
       ${statusBadge(r.status, 'lg')}
     </div>
     ${caseMeta(r, false)}
+    <h2 class="sub-title" style="margin-top:30px">${t('results_title')}</h2>
+    ${reviewPair(r)}
+    ${r.automated && !r.reviewRequest ? `
+    <form class="slip rr-inline" id="rrForm" novalidate>
+      <div><h3>${t('rr_inline_title')}</h3><p>${t('rr_inline_text')}</p></div>
+      <div class="field" style="margin:0">
+        <label for="rrReason">${t('rr_reason')}</label>
+        <textarea id="rrReason" rows="3" maxlength="1000" aria-describedby="rrErr" placeholder="${esc(t('rr_reason_ph'))}"></textarea>
+        <p class="field-error" id="rrErr" hidden>${icon('alert')}<span>${t('err_rr_reason')}</span></p>
+      </div>
+      <button class="btn primary" type="submit" id="rrSubmit">${icon('userCheck')}${t('rr_submit')}</button>
+    </form>` : ''}
     <h2 class="sub-title" style="margin-top:30px">${t('timeline_title')}</h2>
     ${journeyHtml(r)}
     <h2 class="sub-title">${t('notes_title')}</h2>
     ${notesHtml(r)}
   </article>`;
+
+  const form = $('#rrForm');
+  if (form) form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const ta = $('#rrReason'), why = ta.value.trim();
+    if (why.length < 10) { ta.setAttribute('aria-invalid', 'true'); $('#rrErr').hidden = false; ta.focus(); return; }
+    const btn = $('#rrSubmit'); btn.disabled = true; btn.classList.add('is-busy');
+    try { await DB.requestReview(r.id, why); toast(t('rr_sent')); renderTrack(r.id); }
+    catch (ex) { console.error(ex); toast(t('error_generic'), 'warn'); btn.disabled = false; btn.classList.remove('is-busy'); }
+  });
 }
 
 /* =========================================================
@@ -1189,7 +1375,7 @@ async function renderProgress() {
    NOTE: passcode login is for the hackathon demo only.
    ========================================================= */
 const isAdmin = () => DB.isAdmin();
-let adminFilter = { status: '', category: '', q: '' };
+let adminFilter = { status: '', category: '', review: '', q: '' };
 
 function adminLogin(after) {
   const fb = DB.mode === 'firebase';
@@ -1266,6 +1452,8 @@ async function renderAdmin() {
       </div>
     </header>
 
+    ${defenceBanner(reports)}
+
     <section class="kpis" aria-label="${esc(t('filter_status'))}">
       <div class="kpi"><span>${t('total')}</span><b>${reports.length}</b></div>
       ${STATUSES.slice(0, 4).map(s => `<button class="kpi st-filter ${adminFilter.status === s ? 'on' : ''}" data-status="${s}" type="button" aria-pressed="${adminFilter.status === s}"><span class="st-${s}" style="background:none"><i class="sw"></i>${t('status_' + s)}</span><b>${counts[s]}</b></button>`).join('')}
@@ -1302,13 +1490,17 @@ async function renderAdmin() {
         <select id="fCat"><option value="">${t('all')}</option>${CATEGORIES.map(c => `<option value="${c}" ${adminFilter.category === c ? 'selected' : ''}>${t('cat_' + c)}</option>`).join('')}</select>
       </div>
       <div class="field">
+        <label for="fReview">${t('filter_review')}</label>
+        <select id="fReview"><option value="">${t('all')}</option>${['requested', 'unreviewed', ...VERDICTS].map(v => `<option value="${v}" ${adminFilter.review === v ? 'selected' : ''}>${v === 'requested' ? t('rf_requested') : v === 'unreviewed' ? t('rf_unreviewed') : t('verdict_' + v)}</option>`).join('')}</select>
+      </div>
+      <div class="field">
         <label for="fQ">${t('search_label')}</label>
         <div class="search-wrap">${icon('search')}<input id="fQ" type="search" placeholder="${esc(t('search_ph'))}" value="${esc(adminFilter.q)}"></div>
       </div>
     </div>
     <div class="table-wrap">
       <table class="admin-table">
-        <thead><tr><th scope="col">${t('th_id')}</th><th scope="col">${t('th_date')}</th><th scope="col">${t('th_category')}</th><th scope="col" class="num">${t('th_amount')}</th><th scope="col">${t('th_status')}</th><th scope="col"><span class="sr-only">${t('open_btn')}</span></th></tr></thead>
+        <thead><tr><th scope="col">${t('th_id')}</th><th scope="col">${t('th_date')}</th><th scope="col">${t('th_category')}</th><th scope="col" class="num">${t('th_amount')}</th><th scope="col">${t('th_review')}</th><th scope="col">${t('th_status')}</th><th scope="col"><span class="sr-only">${t('open_btn')}</span></th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
     </div>
@@ -1320,6 +1512,7 @@ async function renderAdmin() {
     const list = reports.filter(r =>
       (!adminFilter.status || r.status === adminFilter.status) &&
       (!adminFilter.category || r.category === adminFilter.category) &&
+      (!adminFilter.review || (adminFilter.review === 'requested' ? (r.reviewRequest && !r.review) : adminFilter.review === 'unreviewed' ? !r.review : (r.review && r.review.verdict === adminFilter.review))) &&
       (!q || r.id.toLowerCase().includes(q) || (r.description || '').toLowerCase().includes(q) || (r.name || '').toLowerCase().includes(q)));
     $('#rows').innerHTML = list.length ? list.map(r => `
       <tr>
@@ -1327,15 +1520,17 @@ async function renderAdmin() {
         <td>${fmtDate(r.createdAt)}</td>
         <td>${t('cat_' + r.category)}</td>
         <td class="num">${r.amount ? money(r.amount) : '—'}</td>
+        <td><span class="am-cell">${r.automated ? levelChip(r.automated) : `<span class="muted small">${t('no_auto_short')}</span>`}${r.review ? verdictBadge(r.review.verdict, 'sm') : r.reviewRequest ? pendingBadge('sm') : ''}</span></td>
         <td>${statusBadge(r.status)}</td>
         <td><a class="btn sm ghost" href="#/admin/${esc(r.id)}" aria-label="${esc(t('open_btn'))} ${esc(r.id)}">${t('open_btn')}</a></td>
-      </tr>`).join('') : `<tr><td colspan="6"><div class="empty" style="margin:8px 0">${icon('search')}<p>${t('no_reports')}</p></div></td></tr>`;
+      </tr>`).join('') : `<tr><td colspan="7"><div class="empty" style="margin:8px 0">${icon('search')}<p>${t('no_reports')}</p></div></td></tr>`;
     $('#rowsCount').textContent = t('rows_count', { n: list.length, total: reports.length });
   };
   drawRows();
 
   $('#fStatus').addEventListener('change', e => { adminFilter.status = e.target.value; renderAdmin(); });
   $('#fCat').addEventListener('change', e => { adminFilter.category = e.target.value; drawRows(); });
+  $('#fReview').addEventListener('change', e => { adminFilter.review = e.target.value; drawRows(); });
   $('#fQ').addEventListener('input', e => { adminFilter.q = e.target.value; drawRows(); });
   $$('.st-filter').forEach(b => b.addEventListener('click', () => {
     adminFilter.status = adminFilter.status === b.dataset.status ? '' : b.dataset.status; renderAdmin();
@@ -1350,9 +1545,15 @@ async function renderAdmin() {
 }
 
 function exportCsv(reports) {
-  const cols = ['id', 'createdAt', 'category', 'status', 'amount', 'incidentDate', 'name', 'contact', 'description'];
+  const cols = ['id', 'kind', 'createdAt', 'category', 'status', 'amount', 'incidentDate', 'name', 'contact', 'description',
+    'automated_score', 'automated_level', 'review_requested', 'manual_verdict', 'manual_reason', 'reviewed_at'];
+  const val = (r, c) => ({
+    automated_score: r.automated ? r.automated.score : '', automated_level: r.automated ? r.automated.level : '',
+    review_requested: r.reviewRequest ? r.reviewRequest.reason : '', manual_verdict: r.review ? r.review.verdict : '',
+    manual_reason: r.review ? r.review.reason : '', reviewed_at: r.review ? r.review.at : ''
+  }[c] ?? r[c]);
   const cell = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const csv = [cols.join(','), ...reports.map(r => cols.map(c => cell(r[c])).join(','))].join('\n');
+  const csv = [cols.join(','), ...reports.map(r => cols.map(c => cell(val(r, c))).join(','))].join('\n');
   const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -1369,15 +1570,24 @@ async function renderAdminReport(id) {
     return;
   }
   const ev = typeof r.evidence === 'string' && r.evidence.startsWith('data:image/') ? r.evidence : null;
+  const moved = recentMove();
+  const movedHere = moved && moved.id === r.id;
 
   setView(`
   <div class="wrap page">
-    <a class="back" href="#/admin">${icon('arrowLeft')}${t('back')}</a>
+    <div class="actions" style="justify-content:space-between;margin-bottom:8px">
+      <a class="back" href="#/admin">${icon('arrowLeft')}${t('back')}</a>
+      <a class="btn sm ghost" href="#/admin/defence">${icon('admin')}${t('view_defence')}</a>
+    </div>
+    ${movedHere ? `<div class="note ${moved.side === 'jarvis' ? 'success' : 'warn'}" role="status" style="margin-bottom:18px">${icon(moved.side === 'jarvis' ? 'check' : 'alert')}<p><b>${t('moved_callout_' + moved.side)}</b> <a href="#/admin/defence">${t('view_defence')}</a></p></div>` : ''}
     <div class="case-head" style="margin-bottom:0">
       <div><small>${t('tracking_id')}</small><div class="tracking-id sm">${esc(r.id)}</div></div>
       ${statusBadge(r.status, 'lg')}
     </div>
     ${caseMeta(r, true)}
+
+    <h2 class="sub-title" style="margin-top:28px">${t('results_title')}</h2>
+    ${reviewPair(r)}
 
     <div class="case-layout" style="margin-top:28px">
       <div class="stack">
@@ -1395,17 +1605,30 @@ async function renderAdminReport(id) {
         </section>
       </div>
 
-      <form class="slip update-form" id="updForm">
+      <form class="slip update-form" id="updForm" novalidate>
         <h2 class="sub-title">${t('update_title')}</h2>
+        <fieldset class="verdict-pick">
+          <legend class="field-label">${t('classify_title')}</legend>
+          <p class="hint" style="margin:-2px 0 10px">${t('classify_hint')}</p>
+          ${VERDICTS.map(v => `
+            <label><input type="radio" name="uVerdict" value="${v}" ${r.review && r.review.verdict === v ? 'checked' : ''}>
+              <span>${verdictBadge(v)}<small>${t('verdict_desc_' + v)}</small></span></label>`).join('')}
+        </fieldset>
+        <div class="field">
+          <label for="uReason">${t('classify_reason')}</label>
+          <textarea id="uReason" rows="3" maxlength="1000" aria-describedby="uReasonErr" placeholder="${esc(t('classify_reason_ph'))}">${esc(r.review ? r.review.reason : '')}</textarea>
+          <p class="field-error" id="uReasonErr" hidden>${icon('alert')}<span>${t('err_classify_reason')}</span></p>
+        </div>
         <fieldset class="status-pick">
           <legend class="field-label">${t('new_status')}</legend>
           ${STATUSES.map(s => `
             <label><input type="radio" name="uStatus" value="${s}" ${s === r.status ? 'checked' : ''}>
               <span>${statusBadge(s)}${s === r.status ? `<small>${t('current_status')}</small>` : ''}</span></label>`).join('')}
         </fieldset>
+        <div class="note info" id="autoStatus" hidden style="margin:-8px 0 18px"></div>
         <div class="field">
           <label for="uNote">${t('note_label')}</label>
-          <textarea id="uNote" rows="4" placeholder="${esc(t('note_ph'))}" maxlength="600"></textarea>
+          <textarea id="uNote" rows="3" placeholder="${esc(t('note_ph'))}" maxlength="600"></textarea>
           <span class="hint">${t('note_hint')}</span>
         </div>
         <button class="btn primary block" type="submit" id="uSave">${t('save_update')}</button>
@@ -1413,17 +1636,205 @@ async function renderAdminReport(id) {
     </div>
   </div>`);
 
+  // Choosing a verdict pre-selects the matching status (the reviewer can still change it).
+  const statusFor = v => v === 'legitimate' ? 'cleared'
+    : v === 'inconclusive' ? 'under_review'
+    : (['in_progress', 'resolved', 'closed'].includes(r.status) ? r.status : r.kind === 'review' ? 'resolved' : 'in_progress');
+  $$('input[name="uVerdict"]').forEach(inp => inp.addEventListener('change', () => {
+    const st = statusFor(inp.value);
+    const radio = $(`input[name="uStatus"][value="${st}"]`);
+    if (radio) radio.checked = true;
+    const n = $('#autoStatus');
+    n.innerHTML = `${icon('info')}<p>${t('auto_status_note', { status: t('status_' + st) })}</p>`;
+    n.hidden = false;
+  }));
+  $('#uReason').addEventListener('input', () => { $('#uReasonErr').hidden = true; $('#uReason').removeAttribute('aria-invalid'); });
+
   $('#updForm').addEventListener('submit', async e => {
     e.preventDefault();
     const status = $('input[name="uStatus"]:checked').value, note = $('#uNote').value.trim();
-    if (status === r.status && !note) { toast(t('err_note'), 'warn'); $('#uNote').focus(); return; }
+    const vInput = $('input[name="uVerdict"]:checked');
+    const verdict = vInput ? vInput.value : '';
+    const reason = $('#uReason').value.trim();
+    const verdictChanged = !!verdict && (!r.review || r.review.verdict !== verdict || r.review.reason !== reason);
+    if (verdictChanged && reason.length < 3) {
+      $('#uReasonErr').hidden = false; $('#uReason').setAttribute('aria-invalid', 'true'); $('#uReason').focus(); return;
+    }
+    if (!verdictChanged && status === r.status && !note) { toast(t('err_note'), 'warn'); $('#uNote').focus(); return; }
+    const before = defenceSide(r);
     const b = $('#uSave'); b.disabled = true; b.classList.add('is-busy');
-    try { await DB.updateReport(r.id, { status, note }); toast(t('saved')); renderAdminReport(r.id); }
-    catch (ex) {
+    try {
+      const updated = await DB.updateReport(r.id, { status, note, verdict: verdictChanged ? verdict : undefined, reason });
+      const after = defenceSide(updated);
+      if (after !== before || verdictChanged) { markMoved(r.id, after); toast(t(after === 'jarvis' ? 'moved_jarvis' : 'moved_ultron')); }
+      else toast(t('saved'));
+      renderAdminReport(r.id);
+    } catch (ex) {
       if (isPermissionError(ex)) { toast(t('err_session'), 'warn'); await DB.signOut(); return adminLogin(() => renderAdminReport(r.id)); }
       console.error(ex);
       toast(t('error_generic'), 'warn'); b.disabled = false; b.classList.remove('is-busy');
     }
+  });
+}
+
+/* =========================================================
+   PHASE 2 — J.A.R.V.I.S. vs U.L.T.R.O.N. — DIGITAL DEFENCE PROTOCOL
+   J.A.R.V.I.S.  = reviewed and cleared (manual verdict: legitimate)
+   U.L.T.R.O.N.  = suspicious, inconclusive or not yet reviewed
+   ========================================================= */
+function threatOf(reports) {
+  const total = reports.length;
+  const open = reports.filter(r => defenceSide(r) === 'ultron' && isOpenCase(r)).length;
+  const index = total ? Math.round((open / total) * 100) : 0;
+  const band = index >= 75 ? 'critical' : index >= 50 ? 'high' : index >= 25 ? 'guarded' : 'low';
+  return { total, open, index, band };
+}
+
+function defenceBanner(reports) {
+  const j = reports.filter(r => defenceSide(r) === 'jarvis').length;
+  const u = reports.length - j;
+  const th = threatOf(reports);
+  const pct = reports.length ? (j / reports.length) * 100 : 50;
+  return `
+  <a class="dbanner" href="#/admin/defence">
+    <span class="dbanner-title"><b>${t('defence_title')}</b><span>${t('threat_title')}: <em class="tb-${th.band}">${t('threat_' + th.band)} ${th.index}</em></span></span>
+    <span class="dbanner-vs">
+      <span class="vs-j"><b>J.A.R.V.I.S.</b> ${j}</span>
+      <span class="vs-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>
+      <span class="vs-u">${u} <b>U.L.T.R.O.N.</b></span>
+    </span>
+    <span class="dbanner-go">${t('view_defence')}${icon('arrowRight')}</span>
+  </a>`;
+}
+
+function defenceItem(r, moved) {
+  const isMoved = moved && moved.id === r.id;
+  const reason = r.review ? r.review.reason : r.reviewRequest ? r.reviewRequest.reason : r.description;
+  return `
+  <li><a class="ditem ${isMoved ? 'is-moved' : ''}" href="#/admin/${esc(r.id)}">
+    <span class="ditem-top">
+      <span class="ditem-id">${esc(r.id)}</span>
+      ${isMoved ? `<span class="moved-tag">${t('just_moved')}</span>` : ''}
+      ${statusBadge(r.status)}
+    </span>
+    <span class="ditem-pair">
+      <span class="ditem-auto" title="${esc(t('auto_title'))}">${icon('cpu')}${r.automated ? levelChip(r.automated) : `<span class="muted">${t('no_auto_short')}</span>`}</span>
+      <span class="ditem-man" title="${esc(t('manual_title'))}">${icon('userCheck')}${r.review ? verdictBadge(r.review.verdict, 'sm') : r.reviewRequest ? pendingBadge('sm') : `<span class="muted">${t('review_none')}</span>`}</span>
+    </span>
+    <span class="ditem-reason">${esc(String(reason || '').slice(0, 160))}${String(reason || '').length > 160 ? '…' : ''}</span>
+  </a></li>`;
+}
+
+async function renderDefence() {
+  if (!isAdmin()) return adminLogin(renderDefence);
+  let reports;
+  try { reports = await DB.listReports(); }
+  catch (e) { if (isPermissionError(e)) { await DB.signOut(); return adminLogin(renderDefence); } throw e; }
+
+  const moved = recentMove();
+  const jarvis = reports.filter(r => defenceSide(r) === 'jarvis')
+    .sort((a, b) => (b.review.at || '').localeCompare(a.review.at || ''));
+  const ultron = reports.filter(r => defenceSide(r) === 'ultron');
+  const groups = {
+    awaiting: ultron.filter(r => ultronGroup(r) === 'awaiting')
+      .sort((a, b) => (!!b.reviewRequest - !!a.reviewRequest) || (b.automated ? b.automated.score : -1) - (a.automated ? a.automated.score : -1)),
+    inconclusive: ultron.filter(r => ultronGroup(r) === 'inconclusive'),
+    suspicious: ultron.filter(r => ultronGroup(r) === 'suspicious').sort((a, b) => isOpenCase(b) - isOpenCase(a))
+  };
+  const th = threatOf(reports);
+
+  // automated vs manual
+  const withBoth = reports.filter(r => r.automated && r.review);
+  const cmpCount = k => withBoth.filter(r => comparison(r) === k).length;
+  const decided = withBoth.filter(r => r.review.verdict !== 'inconclusive');
+  const agree = decided.filter(r => ['confirmed', 'agree_clean'].includes(comparison(r))).length;
+  const autoRows = ['high', 'medium', 'low', 'none', 'na'];
+  const manCols = [...VERDICTS, 'unreviewed'];
+  const autoKey = r => (r.automated ? r.automated.level : 'na');
+  const manKey = r => (r.review ? r.review.verdict : 'unreviewed');
+  const cell = (a, m) => reports.filter(r => autoKey(r) === a && manKey(r) === m).length;
+  const isFP = (a, m) => ['high', 'medium'].includes(a) && m === 'legitimate';
+  const isMiss = (a, m) => ['low', 'none'].includes(a) && m === 'suspicious';
+
+  setView(`
+  <div class="wrap page defence">
+    <div class="actions" style="justify-content:space-between;margin-bottom:8px">
+      <a class="back" href="#/admin">${icon('arrowLeft')}${t('back')}</a>
+      <div class="actions">
+        <button class="btn sm ghost" id="seedBtn" type="button">${icon('database')}${t('load_demo')}</button>
+        <button class="btn sm ghost" id="refreshBtn" type="button">${icon('refresh')}${t('refresh')}</button>
+      </div>
+    </div>
+    <header class="def-head">
+      <h1>${t('defence_title')}</h1>
+      <p>${t('defence_sub')}</p>
+    </header>
+
+    <section class="def-top">
+      <div class="threat tb-${th.band}" role="img" aria-label="${esc(t('threat_title'))}: ${esc(t('threat_' + th.band))}, ${th.index}/100">
+        <span class="threat-label">${t('threat_title')}</span>
+        <span class="threat-row"><b class="threat-num">${th.index}</b><span class="threat-band">${t('threat_' + th.band)}</span></span>
+        <span class="threat-meter" aria-hidden="true"><i></i><i></i><i></i><i></i><b style="left:${Math.min(99, Math.max(1, th.index))}%"></b></span>
+        <span class="threat-scale" aria-hidden="true"><span>${t('threat_low')}</span><span>${t('threat_guarded')}</span><span>${t('threat_high')}</span><span>${t('threat_critical')}</span></span>
+        <span class="threat-formula">${t('threat_formula', { open: th.open, total: th.total })}</span>
+        <details class="threat-how"><summary>${t('threat_how')}</summary><p>${t('threat_how_text')}</p></details>
+      </div>
+      <div class="versus">
+        <div class="vs-side vs-jarvis"><b>${jarvis.length}</b><span>J.A.R.V.I.S.</span><small>${t('jarvis_sub')}</small></div>
+        <div class="vs-mid" aria-hidden="true"><span>vs</span><i class="vs-track"><i style="width:${reports.length ? (jarvis.length / reports.length) * 100 : 50}%"></i></i></div>
+        <div class="vs-side vs-ultron"><b>${ultron.length}</b><span>U.L.T.R.O.N.</span><small>${t('ultron_sub')}</small></div>
+      </div>
+    </section>
+
+    <section class="def-panels">
+      <section class="dpanel dp-jarvis" aria-labelledby="jTitle">
+        <header class="dp-head">
+          <span class="dp-mark" aria-hidden="true">${icon('check')}</span>
+          <div><h2 id="jTitle">J.A.R.V.I.S.</h2><p>${t('jarvis_sub')}</p></div>
+          <b class="dp-count">${jarvis.length}</b>
+        </header>
+        ${jarvis.length ? `<ul class="dlist">${jarvis.map(r => defenceItem(r, moved)).join('')}</ul>` : `<p class="dp-empty">${t('jarvis_empty')}</p>`}
+      </section>
+      <section class="dpanel dp-ultron" aria-labelledby="uTitle">
+        <header class="dp-head">
+          <span class="dp-mark" aria-hidden="true">${icon('alert')}</span>
+          <div><h2 id="uTitle">U.L.T.R.O.N.</h2><p>${t('ultron_sub')}</p></div>
+          <b class="dp-count">${ultron.length}</b>
+        </header>
+        ${ultron.length ? ['awaiting', 'inconclusive', 'suspicious'].filter(g => groups[g].length).map(g => `
+          <h3 class="dp-group">${t('grp_' + g)} <span>${groups[g].length}</span></h3>
+          <ul class="dlist">${groups[g].map(r => defenceItem(r, moved)).join('')}</ul>`).join('') : `<p class="dp-empty">${t('ultron_empty')}</p>`}
+      </section>
+    </section>
+
+    <section class="slip def-compare" aria-labelledby="cmpTitle">
+      <h2 class="section-title" id="cmpTitle">${t('cmp_title')}</h2>
+      <p class="muted" style="margin-top:-6px">${t('cmp_sub')}</p>
+      <div class="metrics">
+        ${[['false_positive', 'm_false_positive'], ['confirmed', 'm_confirmed'], ['missed', 'm_missed'], ['inconclusive', 'm_inconclusive']].map(([k, key]) => `
+          <div class="metric mt-${k}"><b>${cmpCount(k)}</b><span>${t(key)}</span><small>${t(key + '_d')}</small></div>`).join('')}
+      </div>
+      <p class="agreement">${decided.length ? t('agreement', { pct: Math.round((agree / decided.length) * 100), n: decided.length }) : t('agreement_none')}</p>
+      <div class="table-wrap">
+        <table class="matrix">
+          <caption class="sr-only">${t('matrix_caption')}</caption>
+          <thead><tr><th scope="col">${icon('cpu')} ${t('mx_auto')}</th>${manCols.map(m => `<th scope="col" class="num">${m === 'unreviewed' ? t('mx_unreviewed') : t('verdict_' + m)}</th>`).join('')}</tr></thead>
+          <tbody>${autoRows.map(a => `<tr><th scope="row">${a === 'na' ? t('mx_na') : t('risk_' + a)}</th>${manCols.map(m => {
+            const n = cell(a, m);
+            return `<td class="num ${n && isFP(a, m) ? 'mx-fp' : ''} ${n && isMiss(a, m) ? 'mx-miss' : ''} ${n ? '' : 'mx-zero'}">${n}</td>`;
+          }).join('')}</tr>`).join('')}</tbody>
+        </table>
+      </div>
+      <p class="mx-legend"><span class="lg-fp"></span>${t('m_false_positive_d')} <span class="lg-miss"></span>${t('m_missed_d')}</p>
+      <div class="note info limits">${icon('info')}<p><b>${t('limits_title')}</b><br>${t('limits_text')}</p></div>
+    </section>
+  </div>`);
+
+  $('#refreshBtn').addEventListener('click', () => renderDefence());
+  $('#seedBtn').addEventListener('click', async () => {
+    const b = $('#seedBtn'); b.disabled = true;
+    try { await DB.seedDemo(); toast(t('demo_loaded')); renderDefence(); }
+    catch (e) { console.error(e); toast(t('error_generic'), 'warn'); b.disabled = false; }
   });
 }
 
