@@ -63,6 +63,25 @@ The home page reads its counts from `meta/stats` instead of listing reports (whi
 
 **If the banner turns red** ("Could not connect"): check the six config values, that Firestore was created (step 2), and that you have internet.
 
+## 2b. Live link checks (optional, free)
+
+When a message contains a link, the checker also looks it up online. **Only the links are sent — never the message text.**
+
+| Check | What it tells you | Key needed? |
+|---|---|---|
+| **Google Safe Browsing** (v5 `urls:search`) | Is this link on Google's list of known phishing / malware sites? | Yes — free, non-commercial use |
+| **Domain age** (RDAP via rdap.org) | When was this website registered? Scam sites are usually days old. | No |
+
+Results feed into the risk score (listed by Google: +60; website under 7 / 30 / 90 days old: +30 / +20 / +10) and appear in a **Live link checks** box. If a service is slow or down, the box says "couldn't check" and the rule-based result still works.
+
+**Get the Safe Browsing key** (use the same Google project as Firebase):
+1. https://console.cloud.google.com → pick your project → **APIs & Services → Library** → search **Safe Browsing API** → **Enable**.
+2. **APIs & Services → Credentials → + Create credentials → API key**.
+3. Open the new key → **Application restrictions: Websites** → add `https://your-domain/*` and `http://localhost:*/*` → **API restrictions: Restrict key → Safe Browsing API** → **Save**.
+4. Paste it into **`js/api-keys.js`**. Leave the placeholder to switch Safe Browsing off (domain age still runs).
+
+**After uploading new files**, change the `?v=` number on the script and stylesheet links in `index.html` so browsers fetch the new versions.
+
 ## 3. Put it online (free)
 
 **Easiest: Netlify Drop**
@@ -88,6 +107,8 @@ cyberkavach/
     ├── content.js          ← 6 lessons, quizzes, sample scam messages
     ├── rules.js            ← the checker's rule engine (32 rules)
     ├── db.js               ← database: Firebase OR browser storage
+    ├── api-keys.js         ← Google Safe Browsing key (optional)
+    ├── intel.js            ← live link checks: Safe Browsing + domain age
     ├── icons.js            ← line-icon set, brand mark, guilloché pattern
     └── app.js              ← all pages + navigation
 ```
@@ -136,6 +157,9 @@ Tip: rehearse once in the same browser you'll present from.
 
 **How does the checker work without AI?**
 It runs 32 predefined rules in `rules.js`. Message rules use regular expressions to find patterns such as OTP requests, "enter PIN to receive money", threats, urgency, KYC, prizes, AnyDesk, digital arrest, and Hindi/Hinglish phrases. Link rules inspect the URL: IP address, `@` trick, shorteners, .xyz/.top endings, brand names on non-official domains (e.g. "sbi" not on sbi.co.in), digit swaps (amaz0n), punycode, .apk downloads. Each rule adds points; the total (max 100) gives Low/Medium/High.
+
+**Does it use any outside services?**
+Only for links: Google Safe Browsing (is the link on Google's danger list?) and RDAP domain records (how old is the website?). The message text never leaves the browser. Both are optional and fail safely.
 
 **Can it say a link is safe?**
 No, and that's deliberate. Zero findings shows "No warning signs found — this does NOT guarantee it is safe."
