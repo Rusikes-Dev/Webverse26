@@ -13,39 +13,55 @@ Built with plain **HTML, CSS and JavaScript** + **Firebase Cloud Firestore** (da
 
 > Better option: install the **Live Server** extension in VS Code → right-click `index.html` → **Open with Live Server**.
 
-Admin passcode: **`admin@123`** (change it in `js/firebase-config.js`).
+Demo-mode admin passcode: **`admin@123`** (only used when Firebase is not connected — see section 2).
 
 ---
 
-## 2. Connect the real database (Firebase) — 10 minutes
+## 2. Connect the real database (Firebase) — 15 minutes
 
-1. Go to https://console.firebase.google.com → **Add project** → give it a name → you can turn Google Analytics **off** → **Create**.
-2. In the left menu: **Build → Firestore Database → Create database**.
-   - Choose a location close to India (e.g. `asia-south1` Mumbai).
-   - Choose **Start in test mode** → **Create**.
-3. Go to **Project settings** (⚙ gear icon, top-left) → scroll to **Your apps** → click the **`</>`** (Web) icon → give it a nickname → **Register app**.
-4. Firebase shows a `firebaseConfig = { ... }` block. Copy the values into **`js/firebase-config.js`**, replacing the placeholder values.
-5. Refresh the app. The banner at the top should turn **green: "Connected to cloud database (Firebase)."**
-6. Go to **Admin → Load sample data** so the dashboard has reports to show.
+**A. Database**
+1. Go to https://console.firebase.google.com → **Add project** → name it → Google Analytics **off** → **Create**.
+2. **Build → Firestore Database → Create database** → location **asia-south1 (Mumbai)** → **Start in production mode** → **Create**.
 
-**Firestore rules for the hackathon** (Firestore → Rules tab). Test mode already allows this, but it expires after 30 days:
+**B. Web config**
+3. **⚙ Project settings → Your apps → `</>` (Web)** → nickname → **Register app** (no Firebase Hosting).
+4. Copy the six values into **`js/firebase-config.js`**. These values are not secret — every Firebase website sends them to the browser, so a public repo is fine.
 
-```
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    match /{document=**} {
-      allow read, write: if true;   // HACKATHON DEMO ONLY — open to everyone
-    }
-  }
-}
-```
+**C. Security rules** (this is what actually protects the data)
+5. **Firestore Database → Rules** → delete everything → paste the whole of **`firestore.rules`** from this repo → **Publish**.
 
-⚠ These rules are open. That's fine for a hackathon demo, but say so if a judge asks (see Q&A below).
+**D. Reviewer accounts** (replaces the old passcode)
+6. **Build → Authentication → Get started → Sign-in method → Email/Password → Enable → Save.**
+7. **Authentication → Users → Add user** → reviewer's email + a strong password → **Add user**. Copy the **User UID** shown in the list.
+8. **Firestore Database → Data → + Start collection** → Collection ID **`admins`** → Document ID: **paste the UID** → add any field (e.g. `name` = `Asha`) → **Save**.
+   Repeat 7–8 for each reviewer. To remove a reviewer, delete their `admins` document (and their user).
+9. **Authentication → Settings → Authorized domains → Add domain** → your site's domain (e.g. `vadapav.onslate.in`).
 
-**If the banner turns red** ("Could not connect"): check that you pasted all six values correctly, that Firestore was created (step 2), and that you have internet.
+**E. Check it**
+10. Refresh your site. The strip under the header should say **"Connected to cloud database (Firebase)."**
+11. **Admin** → sign in with the reviewer email → **Load sample data** (optional).
 
----
+**Optional but recommended:** Google Cloud console → **APIs & Services → Credentials → Browser key → Application restrictions → Websites** → add `https://your-domain/*` and `http://localhost:*/*`. This stops other websites from using your key.
+
+### What the rules allow
+
+| | Anyone | Signed-in reviewer |
+|---|---|---|
+| Submit a report | ✓ (must start as "Submitted", no notes) | ✓ |
+| Look up one report by tracking ID | ✓ | ✓ |
+| See the list of all reports | ✗ | ✓ |
+| Change status / add notes | ✗ | ✓ |
+| Delete reports | ✗ | ✗ |
+| Save a quiz score | ✓ (score 0 to total) | ✓ |
+| Home-page counters | read, and +1 only | read and correct them |
+
+A signed-in user who is **not** in `admins` is treated like anyone else. Anyone *can* create an account through the Firebase API, but that gives them nothing: only you can add documents to `admins`, from the console.
+
+The home page reads its counts from `meta/stats` instead of listing reports (which are private). Opening the Admin dashboard re-counts and corrects these numbers.
+
+**Demo mode** (no Firebase keys): everything stays in that one browser, and Admin uses the demo passcode in `js/firebase-config.js`. That passcode is ignored once Firebase is connected.
+
+**If the banner turns red** ("Could not connect"): check the six config values, that Firestore was created (step 2), and that you have internet.
 
 ## 3. Put it online (free)
 
@@ -63,10 +79,11 @@ service cloud.firestore {
 ```
 cyberkavach/
 ├── index.html              ← the page shell (header, mobile tab bar, footer)
+├── firestore.rules         ← database security rules — paste into Firebase
 ├── css/style.css           ← the whole design system (tokens at the top)
 ├── fonts/                  ← Anek (Ek Type), self-hosted · SIL Open Font License
 └── js/
-    ├── firebase-config.js  ← YOUR Firebase keys + admin passcode
+    ├── firebase-config.js  ← YOUR Firebase keys (+ demo-mode passcode)
     ├── i18n.js             ← all English/Hindi interface text
     ├── content.js          ← 6 lessons, quizzes, sample scam messages
     ├── rules.js            ← the checker's rule engine (32 rules)
@@ -92,7 +109,7 @@ cyberkavach/
 | **1. Suspicious Content Checker** — submit URLs, emails, messages | **Check** page: type selector (Auto / Link / SMS / Email), 7 one-click examples |
 | Predefined JavaScript rules, warning signs, explanatory risk indicator | `rules.js`: 32 rules, each with points + plain-language explanation; risk meter 0–100; suspicious words **highlighted inside the message**; "real website owner" shown for every link |
 | **2. Fraud Reporting & Status Tracking** — category, description, optional evidence | **Report** page: 9 categories (UPI, banking/KYC, phishing, OTP, job, shopping, digital arrest, social, other), screenshot upload, tracking ID |
-| Dashboard, authorised users update status + progress notes | **Admin** page (passcode): stats, chart by type, filters, search, CSV export; open a report → change status + add note |
+| Dashboard, authorised users update status + progress notes | **Admin** page (Firebase Authentication reviewer sign-in): stats, chart by type, filters, search, CSV export; open a report → change status + add note |
 | (Citizen can follow progress) | **Track** page: enter ID → timeline + notes from reviewers |
 | **3. Awareness & Learning** — modules + simulated phishing examples | **Learn** page: 6 lessons (UPI, KYC, phishing links, OTP/AnyDesk, job/lottery, digital arrest), each with a **tap-the-red-flags** simulated message |
 | Quizzes, scores, completion history, progress | 3-question quiz per lesson, saved to database; **My progress** page with completion %, average score, history table, champion badge |
@@ -107,7 +124,7 @@ cyberkavach/
 2. **Check** (60s): click **Fake KYC SMS** → point at the **100/100 High risk**, the highlighted words, and **"Real website: sbi-kyc-update.xyz"**. Then click **Normal message** → "No warning signs found, and notice we never say 'safe'."
 3. **Hindi** (15s): click **हिंदी**, then the **Hindi SMS** example. It's detected too.
 4. **Report** (40s): back on a risky result → **Report this as fraud** → show the pre-filled form → submit → show the **tracking ID**.
-5. **Admin** (45s): log in → dashboard → open the new report → set **Under review**, add a note → save.
+5. **Admin** (45s): sign in with the reviewer account → dashboard → open the new report → set **Under review**, add a note → save.
 6. **Track** (20s): paste the ID → timeline + the note the admin just wrote.
 7. **Learn** (40s): open **UPI & QR Code Fraud** → tap red flags in the fake SMS → take the quiz → **My progress**.
 
@@ -127,16 +144,16 @@ No, and that's deliberate. Zero findings shows "No warning signs found — this 
 No. The OTP rule ignores matches right after "do not / never / मत". Real bank OTP messages score 0.
 
 **Where is data stored?**
-Cloud Firestore: `reports` (doc ID = tracking ID), `attempts` (quiz results), `meta/stats` (check counter). Without keys, the same code uses localStorage, so the demo never breaks.
+Cloud Firestore: `reports` (doc ID = tracking ID), `attempts` (quiz results), `meta/stats` (public counters), `admins` (reviewer allow-list, keyed by Auth UID). Without keys, the same code uses localStorage, so the demo never breaks.
 
 **Is the admin login secure?**
-It's a passcode for the demo. In production we'd use Firebase Authentication with an admin role and Firestore security rules so only reviewers can update reports and citizens can read only their own report by ID.
+Yes. Reviewers sign in with Firebase Authentication, and Firestore security rules (`firestore.rules`) only let accounts listed in the `admins` collection list or update reports. The rules run on Google's servers, so they can't be bypassed from the browser. Citizens can submit reports and look up their own report by tracking ID without an account.
 
 **How are screenshots stored?**
 Compressed in the browser (max 900px JPEG) and stored with the report. In production we'd use Firebase Storage.
 
 **What would you add next?**
-Firebase Auth, SMS/email notifications on status change, more languages, rule weights tuned on real data, and a browser extension that checks links before opening them.
+SMS/email notifications on status change, more languages, rule weights tuned on real data, and a browser extension that checks links before opening them.
 
 ---
 

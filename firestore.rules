@@ -1,0 +1,100 @@
+rules_version = '2';
+
+// CyberKavach — Firestore security rules
+// Paste this whole file into: Firebase console → Firestore Database → Rules → Publish.
+//
+// Who can do what
+//   Anyone          submit a report, look up ONE report by its tracking ID,
+//                   save quiz attempts, bump the public counters by 1
+//   Reviewers only  list all reports, change status, add notes, load sample data
+//
+// A "reviewer" is a signed-in Firebase Auth user whose UID has a document in
+// the /admins collection. Only you can create those, in the Firebase console.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    function validStatus(s) {
+      return s in ['submitted', 'under_review', 'in_progress', 'resolved', 'closed'];
+    }
+
+    // ---- reviewer allow-list (managed only from the Firebase console) ----
+    match /admins/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;   // "am I a reviewer?"
+      allow list, create, update, delete: if false;
+    }
+
+    // ---- fraud reports ----
+    match /reports/{id} {
+      // Tracking IDs are random (CK- + 6 characters), so looking one up needs the ID.
+      allow get: if true;
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() || (
+           request.resource.data.keys().hasOnly(['id', 'category', 'description', 'incidentDate',
+               'amount', 'name', 'contact', 'evidence', 'evidenceName', 'source', 'riskScore',
+               'status', 'notes', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == id
+        && id.matches('CK-[A-Z0-9]{6}')
+        && request.resource.data.status == 'submitted'
+        && request.resource.data.notes is list
+        && request.resource.data.notes.size() == 0
+        && request.resource.data.category is string
+        && request.resource.data.category.size() <= 40
+        && request.resource.data.description is string
+        && request.resource.data.description.size() >= 20
+        && request.resource.data.description.size() <= 5000
+        && (request.resource.data.get('name', '') == null || request.resource.data.get('name', '').size() <= 80)
+        && (request.resource.data.get('contact', '') == null || request.resource.data.get('contact', '').size() <= 80)
+        && (request.resource.data.get('evidence', null) == null
+            || (request.resource.data.evidence is string
+                && request.resource.data.evidence.size() < 900000
+                && request.resource.data.evidence.matches('data:image/.*')))
+      );
+
+      allow update: if isAdmin() && validStatus(request.resource.data.status);
+      allow delete: if false;
+    }
+
+    // ---- quiz attempts (name + score only) ----
+    match /attempts/{attemptId} {
+      allow read: if true;
+      allow create: if request.resource.data.keys().hasOnly(['learnerId', 'learnerName', 'moduleId', 'score', 'total', 'at'])
+        && request.resource.data.score is int
+        && request.resource.data.total is int
+        && request.resource.data.total > 0
+        && request.resource.data.total <= 10
+        && request.resource.data.score >= 0
+        && request.resource.data.score <= request.resource.data.total
+        && request.resource.data.learnerName is string
+        && request.resource.data.learnerName.size() <= 40;
+      allow update, delete: if false;
+    }
+
+    // ---- public counters shown on the home page ----
+    match /meta/stats {
+      function onlyBumps(f) {
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly([f])
+          && request.resource.data[f] == resource.data.get(f, 0) + 1;
+      }
+      allow get: if true;
+      allow create: if isAdmin() || (
+           request.resource.data.keys().hasOnly(['checks', 'reports', 'attempts'])
+        && request.resource.data.size() == 1
+        && request.resource.data.get('checks', 0) + request.resource.data.get('reports', 0)
+           + request.resource.data.get('attempts', 0) == 1
+      );
+      allow update: if isAdmin() || onlyBumps('checks') || onlyBumps('reports') || onlyBumps('attempts');
+      allow delete: if false;
+    }
+
+    // Everything else is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
