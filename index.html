@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CyberKavach — Check, Report & Learn about Cyber Fraud</title>
+  <meta name="description" content="Check suspicious links and messages, report cyber fraud and learn to spot scams — in English and Hindi.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 4 8 13v17c0 15 10 26 24 30 14-4 24-15 24-30V13z' fill='%231d4ed8'/%3E%3Cpath d='m22 32 7 7 14-15' stroke='white' stroke-width='6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Devanagari:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <a href="#view" class="skip" data-i18n="skip">Skip to content</a>
+
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a href="#/" class="brand" aria-label="CyberKavach home">
+        <svg viewBox="0 0 64 64" width="30" height="30" aria-hidden="true">
+          <path d="M32 4 8 13v17c0 15 10 26 24 30 14-4 24-15 24-30V13z" fill="#3b82f6"/>
+          <path d="m22 32 7 7 14-15" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>Cyber<b>Kavach</b></span>
+      </a>
+
+      <button id="menuBtn" class="menu-btn" aria-expanded="false" aria-controls="nav">
+        <span aria-hidden="true">☰</span><span class="sr-only" data-i18n="menu">Menu</span>
+      </button>
+
+      <nav id="nav" aria-label="Main">
+        <a href="#/" data-route="home" data-i18n="nav_home">Home</a>
+        <a href="#/check" data-route="check" data-i18n="nav_check">Check</a>
+        <a href="#/report" data-route="report" data-i18n="nav_report">Report</a>
+        <a href="#/track" data-route="track" data-i18n="nav_track">Track</a>
+        <a href="#/learn" data-route="learn" data-i18n="nav_learn">Learn</a>
+        <a href="#/admin" data-route="admin" data-i18n="nav_admin">Admin</a>
+      </nav>
+
+      <button id="langBtn" class="lang-btn" type="button">हिंदी</button>
+    </div>
+  </header>
+
+  <div id="dbBanner" class="banner" role="note"></div>
+
+  <main id="view" class="wrap" tabindex="-1"></main>
+
+  <footer class="footer">
+    <div class="wrap">
+      <p class="help"><b data-i18n="footer_help">Cyber Crime Helpline: 1930 · cybercrime.gov.in</b></p>
+      <p class="small" data-i18n="footer_disclaimer"></p>
+    </div>
+  </footer>
+
+  <!-- Order matters: config → text → content → rules → database → app -->
+  <script src="js/firebase-config.js"></script>
+  <script src="js/i18n.js"></script>
+  <script src="js/content.js"></script>
+  <script src="js/rules.js"></script>
+  <script src="js/db.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
