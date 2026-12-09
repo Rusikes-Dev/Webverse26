@@ -8,15 +8,26 @@
    know which one is active.
 
    Firestore collections:
-     reports   (doc id = tracking ID, e.g. CK-7Q2M4A)
-     attempts  (quiz attempts)
-     meta/stats (counter of messages checked)
+     reports    (doc id = tracking ID, e.g. CK-7Q2M4A)
+     attempts   (quiz attempts)
+     meta/stats (public counters: checks, reports, attempts)
+     admins     (doc id = reviewer's Firebase Auth UID — the
+                 allow-list. Create these in the Firebase console.)
+
+   Reviewer login:
+     • Firebase mode → Firebase Authentication (email + password).
+       Only accounts listed in /admins can read or change reports;
+       this is enforced by firestore.rules, not by this file.
+     • Demo mode     → the demo passcode in firebase-config.js.
+       Data never leaves the browser in demo mode.
    ========================================================= */
 
 const DB = (() => {
   const FB_VERSION = '10.12.2';
   let mode = 'local';          // 'local' | 'firebase'
   let fs = null;               // Firestore instance
+  let auth = null;             // Firebase Auth instance
+  let adminUser = null;        // { uid, email } when a reviewer is signed in
   let failed = false;
 
   const hasConfig = () => {
@@ -42,9 +53,17 @@ const DB = (() => {
       try {
         await loadScript(`https://www.gstatic.com/firebasejs/${FB_VERSION}/firebase-app-compat.js`);
         await loadScript(`https://www.gstatic.com/firebasejs/${FB_VERSION}/firebase-firestore-compat.js`);
+        await loadScript(`https://www.gstatic.com/firebasejs/${FB_VERSION}/firebase-auth-compat.js`);
         firebase.initializeApp(window.FIREBASE_CONFIG);
         fs = firebase.firestore();
+        auth = firebase.auth();
         mode = 'firebase';
+        // Sign-in lasts for this browser tab only (safer on shared computers).
+        try { await auth.setPersistence(firebase.auth.Auth.Persistence.SESSION); } catch (e) { console.warn(e); }
+        // Wait for Firebase to restore an existing session before the first page renders.
+        await withTimeout(new Promise(resolve => {
+          const stop = auth.onAuthStateChanged(async user => { stop(); await refreshAdmin(user); resolve(); });
+        }), 10000).catch(e => console.warn(e));
         return;
       } catch (e) {
         console.warn('Firebase failed, falling back to local storage:', e);
@@ -86,7 +105,10 @@ const DB = (() => {
       updatedAt: now
     };
     if (mode === 'firebase') {
-      await withTimeout(fs.collection('reports').doc(report.id).set(report));
+      const batch = fs.batch();
+      batch.set(fs.collection('reports').doc(report.id), report);
+      batch.set(statsRef(), { reports: firebase.firestore.FieldValue.increment(1) }, { merge: true });
+      await withTimeout(batch.commit());
     } else {
       const all = LS.get('ck_reports', []);
       all.unshift(report);
@@ -138,7 +160,10 @@ const DB = (() => {
   async function addAttempt(a) {
     const attempt = { ...a, at: new Date().toISOString() };
     if (mode === 'firebase') {
-      await withTimeout(fs.collection('attempts').add(attempt));
+      const batch = fs.batch();
+      batch.set(fs.collection('attempts').doc(), attempt);
+      batch.set(statsRef(), { attempts: firebase.firestore.FieldValue.increment(1) }, { merge: true });
+      await withTimeout(batch.commit());
     } else {
       const all = LS.get('ck_attempts', []);
       all.push(attempt);
@@ -164,7 +189,7 @@ const DB = (() => {
   async function incrementChecks() {
     try {
       if (mode === 'firebase') {
-        await withTimeout(fs.collection('meta').doc('stats')
+        await withTimeout(statsRef()
           .set({ checks: firebase.firestore.FieldValue.increment(1) }, { merge: true }));
       } else {
         LS.set('ck_checks', LS.get('ck_checks', 0) + 1);
@@ -174,12 +199,11 @@ const DB = (() => {
 
   async function getStats() {
     if (mode === 'firebase') {
-      const [meta, reports, attempts] = await withTimeout(Promise.all([
-        fs.collection('meta').doc('stats').get(),
-        fs.collection('reports').get(),
-        fs.collection('attempts').get()
-      ]));
-      return { checks: (meta.exists && meta.data().checks) || 0, reports: reports.size, attempts: attempts.size };
+      // Reports are private, so the public home page reads counters instead of
+      // listing documents. Reviewers re-sync these counts from the dashboard.
+      const meta = await withTimeout(statsRef().get());
+      const d = meta.exists ? meta.data() : {};
+      return { checks: d.checks || 0, reports: d.reports || 0, attempts: d.attempts || 0 };
     }
     return {
       checks: LS.get('ck_checks', 0),
@@ -241,6 +265,8 @@ const DB = (() => {
       const batch = fs.batch();
       samples.forEach(r => batch.set(fs.collection('reports').doc(r.id), r));
       await withTimeout(batch.commit());
+      const all = await withTimeout(fs.collection('reports').get());
+      await syncCounts(all.size);
     } else {
       const all = LS.get('ck_reports', []);
       const ids = new Set(all.map(r => r.id));
@@ -248,9 +274,65 @@ const DB = (() => {
     }
   }
 
+  /* =========================================================
+     REVIEWER SIGN-IN
+     ========================================================= */
+  const statsRef = () => fs.collection('meta').doc('stats');
+
+  // A signed-in user is a reviewer only if /admins/{uid} exists.
+  async function refreshAdmin(user) {
+    adminUser = null;
+    if (!user) return;
+    try {
+      const doc = await withTimeout(fs.collection('admins').doc(user.uid).get());
+      if (doc.exists) adminUser = { uid: user.uid, email: user.email || '' };
+    } catch (e) { console.warn('Reviewer check failed:', e); }
+  }
+
+  // Resolves on success. Rejects with an Error whose .code is one of:
+  // 'wrong-credentials' | 'not-reviewer' | 'too-many' | 'network' | 'unknown'
+  async function signIn(email, password) {
+    const fail = code => { const e = new Error(code); e.code = code; return e; };
+    if (mode !== 'firebase') {
+      if (password && password === window.ADMIN_PASSCODE) { sessionStorage.setItem('ck_admin', '1'); return; }
+      throw fail('wrong-credentials');
+    }
+    try {
+      const cred = await withTimeout(auth.signInWithEmailAndPassword(String(email).trim(), password), 15000);
+      await refreshAdmin(cred.user);
+    } catch (e) {
+      const c = e.code || '';
+      if (/invalid-credential|wrong-password|user-not-found|invalid-email|invalid-login|user-disabled/.test(c)) throw fail('wrong-credentials');
+      if (/too-many-requests/.test(c)) throw fail('too-many');
+      if (/network/.test(c) || /timeout/i.test(e.message)) throw fail('network');
+      console.error(e);
+      throw fail('unknown');
+    }
+    if (!adminUser) { await auth.signOut(); throw fail('not-reviewer'); }
+  }
+
+  async function signOut() {
+    sessionStorage.removeItem('ck_admin');
+    adminUser = null;
+    if (auth) { try { await auth.signOut(); } catch (e) { console.warn(e); } }
+  }
+
+  const isAdmin = () => (mode === 'firebase' ? !!adminUser : sessionStorage.getItem('ck_admin') === '1');
+
+  // Reviewers keep the public counters honest (they can count private reports).
+  async function syncCounts(reportCount) {
+    if (mode !== 'firebase' || !adminUser) return;
+    try {
+      const attempts = await withTimeout(fs.collection('attempts').get());
+      await withTimeout(statsRef().set({ reports: reportCount, attempts: attempts.size }, { merge: true }));
+    } catch (e) { console.warn('Could not sync counters:', e); }
+  }
+
   return {
     init, addReport, getReport, listReports, updateReport,
     addAttempt, listAttempts, incrementChecks, getStats, seedDemo,
+    signIn, signOut, isAdmin, syncCounts,
+    get adminEmail() { return adminUser ? adminUser.email : ''; },
     get mode() { return mode; }, get failed() { return failed; }
   };
 })();

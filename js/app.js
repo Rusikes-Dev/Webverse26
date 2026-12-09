@@ -1130,38 +1130,67 @@ async function renderProgress() {
    FEATURE 2 — ADMIN DASHBOARD (authorised reviewers)
    NOTE: passcode login is for the hackathon demo only.
    ========================================================= */
-const isAdmin = () => sessionStorage.getItem('ck_admin') === '1';
+const isAdmin = () => DB.isAdmin();
 let adminFilter = { status: '', category: '', q: '' };
 
 function adminLogin(after) {
+  const fb = DB.mode === 'firebase';
   setView(`
   <div class="wrap page">
-    <form class="slip admin-login" id="loginForm">
+    <form class="slip admin-login" id="loginForm" novalidate>
       <div class="lock">${icon('lock')}</div>
       <h1 class="section-title">${t('admin_title')}</h1>
-      <p class="muted">${t('admin_login_sub')}</p>
+      <p class="muted">${fb ? t('admin_login_sub_fb') : t('admin_login_sub')}</p>
+      ${fb ? `
       <div class="field" style="margin-top:22px">
-        <label for="pass">${t('passcode')}</label>
-        <div class="inline-row">
-          <input type="password" id="pass" autocomplete="current-password" required aria-describedby="loginErr">
-          <button class="btn primary" type="submit">${t('login_btn')}</button>
-        </div>
-        <p id="loginErr" class="field-error" role="alert" hidden>${icon('alert')}<span>${t('wrong_pass')}</span></p>
+        <label for="email">${t('admin_email')}</label>
+        <input type="text" inputmode="email" id="email" autocomplete="username" autocapitalize="off" spellcheck="false" required>
+      </div>` : ''}
+      <div class="field" style="${fb ? '' : 'margin-top:22px'}">
+        <label for="pass">${fb ? t('admin_password') : t('passcode')}</label>
+        <input type="password" id="pass" autocomplete="current-password" required aria-describedby="loginErr">
       </div>
-      <p class="hint">${t('demo_pass_hint')}</p>
+      <p id="loginErr" class="note error" role="alert" hidden></p>
+      <button class="btn primary block" type="submit" id="loginBtn" style="margin-top:6px">${t('login_btn')}</button>
+      <p class="hint" style="margin-top:14px">${fb ? t('admin_fb_hint') : t('demo_pass_hint')}</p>
     </form>
   </div>`);
-  $('#pass').focus();
-  $('#loginForm').addEventListener('submit', e => {
+  (fb ? $('#email') : $('#pass')).focus();
+  $('#loginForm').addEventListener('submit', async e => {
     e.preventDefault();
-    if ($('#pass').value === window.ADMIN_PASSCODE) { sessionStorage.setItem('ck_admin', '1'); after(); }
-    else { $('#loginErr').hidden = false; $('#pass').setAttribute('aria-invalid', 'true'); $('#pass').select(); }
+    const err = $('#loginErr'), btn = $('#loginBtn');
+    const email = fb ? $('#email').value.trim() : '';
+    const pass = $('#pass').value;
+    err.hidden = true;
+    $$('#loginForm input').forEach(i => i.removeAttribute('aria-invalid'));
+    if ((fb && !email) || !pass) {
+      const target = fb && !email ? $('#email') : $('#pass');
+      target.setAttribute('aria-invalid', 'true'); target.focus();
+      err.innerHTML = `${icon('alert')}<p>${t('err_auth_missing')}</p>`; err.hidden = false;
+      return;
+    }
+    btn.disabled = true; btn.classList.add('is-busy'); btn.textContent = t('signing_in');
+    try {
+      await DB.signIn(email, pass);
+      after();
+    } catch (ex) {
+      const key = { 'wrong-credentials': fb ? 'err_auth_wrong' : 'wrong_pass', 'not-reviewer': 'err_auth_not_reviewer', 'too-many': 'err_auth_many', network: 'err_auth_network' }[ex.code] || 'error_generic';
+      err.innerHTML = `${icon('alert')}<p>${t(key)}</p>`; err.hidden = false;
+      $('#pass').setAttribute('aria-invalid', 'true'); $('#pass').select();
+      btn.disabled = false; btn.classList.remove('is-busy'); btn.textContent = t('login_btn');
+    }
   });
 }
 
+// If a reviewer's session ended (or rules refused access), send them back to sign in.
+function isPermissionError(e) { return /permission|insufficient/i.test((e && (e.code || e.message)) || ''); }
+
 async function renderAdmin() {
   if (!isAdmin()) return adminLogin(renderAdmin);
-  const reports = await DB.listReports();
+  let reports;
+  try { reports = await DB.listReports(); }
+  catch (e) { if (isPermissionError(e)) { await DB.signOut(); return adminLogin(renderAdmin); } throw e; }
+  DB.syncCounts(reports.length);   // keeps the public home-page counters accurate
 
   const counts = Object.fromEntries(STATUSES.map(s => [s, reports.filter(r => r.status === s).length]));
   const byCat = CATEGORIES.map(c => [c, reports.filter(r => r.category === c).length]).filter(x => x[1]).sort((a, b) => b[1] - a[1]);
@@ -1171,7 +1200,7 @@ async function renderAdmin() {
   setView(`
   <div class="wrap page">
     <header class="admin-head">
-      <div><h1>${t('admin_title')}</h1><p>${t('admin_sub')}</p></div>
+      <div><h1>${t('admin_title')}</h1><p>${t('admin_sub')}${DB.adminEmail ? ` ${t('signed_in_as', { email: esc(DB.adminEmail) })}` : ''}</p></div>
       <div class="actions">
         <button class="btn sm ghost" id="seedBtn" type="button">${icon('database')}${t('load_demo')}</button>
         <button class="btn sm ghost" id="csvBtn" type="button">${icon('download')}${t('export_csv')}</button>
@@ -1253,7 +1282,7 @@ async function renderAdmin() {
   $$('.st-filter').forEach(b => b.addEventListener('click', () => {
     adminFilter.status = adminFilter.status === b.dataset.status ? '' : b.dataset.status; renderAdmin();
   }));
-  $('#logoutBtn').addEventListener('click', () => { sessionStorage.removeItem('ck_admin'); location.hash = '#/'; });
+  $('#logoutBtn').addEventListener('click', async () => { await DB.signOut(); toast(t('signed_out')); location.hash = '#/'; });
   $('#seedBtn').addEventListener('click', async () => {
     const b = $('#seedBtn'); b.disabled = true;
     try { await DB.seedDemo(); toast(t('demo_loaded')); renderAdmin(); }
@@ -1332,7 +1361,11 @@ async function renderAdminReport(id) {
     if (status === r.status && !note) { toast(t('err_note'), 'warn'); $('#uNote').focus(); return; }
     const b = $('#uSave'); b.disabled = true; b.classList.add('is-busy');
     try { await DB.updateReport(r.id, { status, note }); toast(t('saved')); renderAdminReport(r.id); }
-    catch (ex) { console.error(ex); toast(t('error_generic'), 'warn'); b.disabled = false; b.classList.remove('is-busy'); }
+    catch (ex) {
+      if (isPermissionError(ex)) { toast(t('err_session'), 'warn'); await DB.signOut(); return adminLogin(() => renderAdminReport(r.id)); }
+      console.error(ex);
+      toast(t('error_generic'), 'warn'); b.disabled = false; b.classList.remove('is-busy');
+    }
   });
 }
 
