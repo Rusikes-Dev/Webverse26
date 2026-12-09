@@ -62,16 +62,28 @@ service cloud.firestore {
 
 ```
 cyberkavach/
-├── index.html              ← the page shell (header, nav, footer)
-├── css/style.css           ← all styling (colours at the top)
+├── index.html              ← the page shell (header, mobile tab bar, footer)
+├── css/style.css           ← the whole design system (tokens at the top)
+├── fonts/                  ← Anek (Ek Type), self-hosted · SIL Open Font License
 └── js/
     ├── firebase-config.js  ← YOUR Firebase keys + admin passcode
     ├── i18n.js             ← all English/Hindi interface text
     ├── content.js          ← 6 lessons, quizzes, sample scam messages
     ├── rules.js            ← the checker's rule engine (32 rules)
     ├── db.js               ← database: Firebase OR browser storage
+    ├── icons.js            ← line-icon set, brand mark, guilloché pattern
     └── app.js              ← all pages + navigation
 ```
+
+### Design system (quick reference)
+
+- **Concept: "the marked-up message."** A marigold highlighter marks what is wrong. It is used for suspicious phrases, the active nav item, found red flags and key numbers — nowhere decorative.
+- **Colours** (top of `css/style.css`): Kavach green `#0D3A2B` (trust), sage paper `#F1F3EC`, marigold `#F4B23A` (highlighter), sindoor `#B3311B` (danger + 1930 only). Risk levels: ochre → amber → sindoor; "no signs" is green.
+- **Type:** Anek — one family drawn for both Devanagari and Latin. Headlines use its width axis (wide + heavy); Hindi automatically gets larger sizes and taller line-height.
+- **Guilloché** (the fine security-print lines on banknotes and cheques) appears only on "official" surfaces: hero, tracking receipt, lesson simulator, footer.
+- **Radius means something:** 6px = paper documents, 10px = controls, pill = chips/badges.
+- **Mobile:** a bottom tab bar (Home, Check, Report, Track, Learn) replaces the menu; Admin is in the header on desktop and in the footer ("Reviewer login").
+- **Motion:** one stamp landing on the checker verdict, a short scan pass, highlighter strokes drawing in. All of it is switched off for people who set "reduce motion".
 
 ## 5. How each compulsory feature is covered
 
