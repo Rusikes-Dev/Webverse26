@@ -124,6 +124,9 @@ async function router() {
       if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
     $('#toasts').innerHTML = ''; $('#tip').hidden = true;
+    document.body.classList.toggle('doom', fn === renderDefence);
+    if (window.__doomTimer) { clearInterval(window.__doomTimer); window.__doomTimer = null; }
+    const intro = document.getElementById('doomIntro'); if (intro && fn !== renderDefence) intro.remove();
     view().innerHTML = `<div class="loading" role="status">${t('loading')}</div>`;
     try { await fn(...m.slice(1)); }
     catch (e) {
@@ -1707,6 +1710,46 @@ function defenceBanner(reports) {
   </a>`;
 }
 
+/* ---------- Doomsday command-centre visuals (original artwork, no film assets) ---------- */
+// J.A.R.V.I.S. emblem: a calm, nested hexagon "shield core"
+const jarvisEmblem = () => `<svg class="emblem" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+  <path d="M32 3 57 17.5v29L32 61 7 46.5v-29Z" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".55"/>
+  <path d="M32 11 50 21.5v21L32 53 14 42.5v-21Z" fill="none" stroke="currentColor" stroke-width="2"/>
+  <path d="M32 20 41 25.2v10.6L32 41l-9-5.2V25.2Z" fill="currentColor" opacity=".9"/>
+  <circle cx="32" cy="3" r="2" fill="currentColor"/><circle cx="57" cy="46.5" r="2" fill="currentColor"/><circle cx="7" cy="46.5" r="2" fill="currentColor"/>
+</svg>`;
+// U.L.T.R.O.N. emblem: a fractured, jagged shard ring
+const ultronEmblem = () => `<svg class="emblem" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+  <path d="M32 2 38 14 51 9 47 22 62 26 50 34 58 46 44 45 42 60 32 50 22 60 20 45 6 46 14 34 2 26 17 22 13 9 26 14Z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+  <path d="M32 18 40 28 37 41H27L24 28Z" fill="currentColor" opacity=".9"/>
+  <path d="M27 31h10" stroke="#1A0603" stroke-width="2.4"/>
+</svg>`;
+
+// 270° arc gauge for the threat index
+function threatDial(th) {
+  const cx = 120, cy = 120, r = 92;
+  const pt = (deg, rad = r) => [cx + rad * Math.cos(deg * Math.PI / 180), cy + rad * Math.sin(deg * Math.PI / 180)];
+  const arc = (a0, a1, rad = r) => {
+    const [x0, y0] = pt(a0, rad), [x1, y1] = pt(a1, rad);
+    return `M${x0.toFixed(1)} ${y0.toFixed(1)}A${rad} ${rad} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1.toFixed(1)} ${y1.toFixed(1)}`;
+  };
+  const start = 135, sweep = 270, at = v => start + (sweep * v) / 100;
+  const bands = [[0, 25, '#3FD6B1'], [25, 50, '#E8C547'], [50, 75, '#FF8A3D'], [75, 100, '#FF3B2F']];
+  const ticks = Array.from({ length: 21 }, (_, i) => {
+    const a = at(i * 5), [x0, y0] = pt(a, r + 12), [x1, y1] = pt(a, r + (i % 5 ? 17 : 22));
+    return `<line x1="${x0.toFixed(1)}" y1="${y0.toFixed(1)}" x2="${x1.toFixed(1)}" y2="${y1.toFixed(1)}"/>`;
+  }).join('');
+  const [nx, ny] = pt(at(th.index), r - 34);
+  return `<svg class="dial" viewBox="0 0 240 240" aria-hidden="true" focusable="false">
+    <g class="dial-ticks">${ticks}</g>
+    <path d="${arc(start, start + sweep)}" class="dial-track"/>
+    ${bands.map(([a, b, c]) => `<path d="${arc(at(a) + 1, at(b) - 1)}" stroke="${c}" class="dial-band"/>`).join('')}
+    <path d="${arc(start, at(Math.max(1, th.index)))}" class="dial-fill"/>
+    <line x1="${cx}" y1="${cy}" x2="${nx.toFixed(1)}" y2="${ny.toFixed(1)}" class="dial-needle"/>
+    <circle cx="${cx}" cy="${cy}" r="7" class="dial-hub"/>
+  </svg>`;
+}
+
 function defenceItem(r, moved) {
   const isMoved = moved && moved.id === r.id;
   const reason = r.review ? r.review.reason : r.reviewRequest ? r.reviewRequest.reason : r.description;
@@ -1718,11 +1761,53 @@ function defenceItem(r, moved) {
       ${statusBadge(r.status)}
     </span>
     <span class="ditem-pair">
-      <span class="ditem-auto" title="${esc(t('auto_title'))}">${icon('cpu')}${r.automated ? levelChip(r.automated) : `<span class="muted">${t('no_auto_short')}</span>`}</span>
-      <span class="ditem-man" title="${esc(t('manual_title'))}">${icon('userCheck')}${r.review ? verdictBadge(r.review.verdict, 'sm') : r.reviewRequest ? pendingBadge('sm') : `<span class="muted">${t('review_none')}</span>`}</span>
+      <span class="ditem-auto" title="${esc(t('auto_title'))}">${icon('cpu')}${r.automated ? levelChip(r.automated) : `<span class="dim">${t('no_auto_short')}</span>`}</span>
+      <span class="ditem-man" title="${esc(t('manual_title'))}">${icon('userCheck')}${r.review ? verdictBadge(r.review.verdict, 'sm') : r.reviewRequest ? pendingBadge('sm') : `<span class="dim">${t('review_none')}</span>`}</span>
     </span>
-    <span class="ditem-reason">${esc(String(reason || '').slice(0, 160))}${String(reason || '').length > 160 ? '…' : ''}</span>
+    <span class="ditem-reason">${esc(String(reason || '').slice(0, 150))}${String(reason || '').length > 150 ? '…' : ''}</span>
   </a></li>`;
+}
+
+
+const embers = (n = 14) => `<span class="embers" aria-hidden="true">${Array.from({ length: n }, (_, i) =>
+  `<i style="--x:${(i * 37) % 100}%;--d:${(i * 0.53) % 4}s;--s:${3.2 + (i % 5) * 0.6}s;--z:${2 + (i % 3)}px"></i>`).join('')}</span>`;
+
+function fmtElapsed(ms) {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60), s2 = sec % 60;
+  const p2 = v => String(v).padStart(2, '0');
+  return `${d ? t('doom_days', { n: d }) + ' ' : ''}${p2(h)}:${p2(m)}:${p2(s2)}`;
+}
+
+// Cinematic opening — once per tab session, skippable, never with reduced motion
+function playDoomIntro(th, total, force = false) {
+  if (reducedMotion()) return;
+  if (!force && sessionStorage.getItem('ck_doom_intro')) return;
+  try { sessionStorage.setItem('ck_doom_intro', '1'); } catch (e) { /* storage off */ }
+  const old = document.getElementById('doomIntro'); if (old) old.remove();
+  const el = document.createElement('div');
+  el.id = 'doomIntro'; el.className = 'doom-intro';
+  el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', t('doom_intro_title'));
+  el.innerHTML = `
+    <div class="di-core">
+      <div class="di-emblems"><span class="di-j">${jarvisEmblem()}</span><span class="di-x">vs</span><span class="di-u">${ultronEmblem()}</span></div>
+      <ol class="di-lines">
+        <li>${t('doom_intro_1')}</li>
+        <li>${t('doom_intro_2', { n: total })}</li>
+        <li>${t('doom_intro_3')}</li>
+        <li class="di-th tb-${th.band}">${t('doom_intro_4', { band: t('threat_' + th.band), n: th.index })}</li>
+      </ol>
+      <h2 class="di-title">${t('doom_intro_title')}</h2>
+      <p class="di-sub">${t('doom_intro_engaged')}</p>
+    </div>
+    <button type="button" class="di-skip">${t('doom_skip')}</button>`;
+  document.body.appendChild(el);
+  const close = () => { if (!el.isConnected) return; el.classList.add('out'); setTimeout(() => el.remove(), 450); document.removeEventListener('keydown', onKey); };
+  const onKey = e => { if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') close(); };
+  el.addEventListener('click', close);
+  document.addEventListener('keydown', onKey);
+  setTimeout(close, 3600);
+  $('.di-skip', el).focus({ preventScroll: true });
 }
 
 async function renderDefence() {
@@ -1742,6 +1827,9 @@ async function renderDefence() {
     suspicious: ultron.filter(r => ultronGroup(r) === 'suspicious').sort((a, b) => isOpenCase(b) - isOpenCase(a))
   };
   const th = threatOf(reports);
+  // Network control uses the same measure as the threat level: secured vs still-open threats
+  const control = reports.length ? 100 - th.index : 50;
+  const status = th.band === 'low' || th.band === 'guarded' ? 'jarvis' : 'ultron';
 
   // automated vs manual
   const withBoth = reports.filter(r => r.automated && r.review);
@@ -1755,82 +1843,141 @@ async function renderDefence() {
   const cell = (a, m) => reports.filter(r => autoKey(r) === a && manKey(r) === m).length;
   const isFP = (a, m) => ['high', 'medium'].includes(a) && m === 'legitimate';
   const isMiss = (a, m) => ['low', 'none'].includes(a) && m === 'suspicious';
+  const now = new Date().toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
+  const openThreats = ultron.filter(isOpenCase).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const oldest = openThreats[0];
+  const alertMode = th.band === 'high' || th.band === 'critical';
 
   setView(`
-  <div class="wrap page defence">
-    <div class="actions" style="justify-content:space-between;margin-bottom:8px">
-      <a class="back" href="#/admin">${icon('arrowLeft')}${t('back')}</a>
-      <div class="actions">
-        <button class="btn sm ghost" id="seedBtn" type="button">${icon('database')}${t('load_demo')}</button>
-        <button class="btn sm ghost" id="refreshBtn" type="button">${icon('refresh')}${t('refresh')}</button>
-      </div>
+  <div class="doom-stage ${alertMode ? 'red-alert' : 'stable'}">
+    <div class="doom-fx" aria-hidden="true"></div>
+    ${alertMode ? '<div class="alert-vignette" aria-hidden="true"></div>' : ''}
+    <div class="siren ${alertMode ? 'siren-red' : 'siren-calm'}" role="status">
+      <span class="siren-track">${Array.from({ length: 6 }, () => `<span>${alertMode ? t('doom_redalert', { n: th.open }) : t('doom_stable', { n: th.open })}</span>`).join('')}</span>
     </div>
-    <header class="def-head">
-      <h1>${t('defence_title')}</h1>
-      <p>${t('defence_sub')}</p>
-    </header>
-
-    <section class="def-top">
-      <div class="threat tb-${th.band}" role="img" aria-label="${esc(t('threat_title'))}: ${esc(t('threat_' + th.band))}, ${th.index}/100">
-        <span class="threat-label">${t('threat_title')}</span>
-        <span class="threat-row"><b class="threat-num">${th.index}</b><span class="threat-band">${t('threat_' + th.band)}</span></span>
-        <span class="threat-meter" aria-hidden="true"><i></i><i></i><i></i><i></i><b style="left:${Math.min(99, Math.max(1, th.index))}%"></b></span>
-        <span class="threat-scale" aria-hidden="true"><span>${t('threat_low')}</span><span>${t('threat_guarded')}</span><span>${t('threat_high')}</span><span>${t('threat_critical')}</span></span>
-        <span class="threat-formula">${t('threat_formula', { open: th.open, total: th.total })}</span>
-        <details class="threat-how"><summary>${t('threat_how')}</summary><p>${t('threat_how_text')}</p></details>
+    <div class="wrap page defence">
+      <div class="doom-bar">
+        <a class="back" href="#/admin">${icon('arrowLeft')}${t('back')}</a>
+        <span class="doom-live"><i></i>${t('doom_live')}<span>${t('doom_last_scan', { time: now })}</span></span>
+        <div class="actions">
+          <button class="btn sm doom-btn" id="seedBtn" type="button">${icon('database')}${t('load_demo')}</button>
+          <button class="btn sm doom-btn" id="refreshBtn" type="button">${icon('refresh')}${t('refresh')}</button>
+          <button class="btn sm doom-btn" id="replayBtn" type="button">${icon('sparkle')}${t('doom_replay')}</button>
+        </div>
       </div>
-      <div class="versus">
-        <div class="vs-side vs-jarvis"><b>${jarvis.length}</b><span>J.A.R.V.I.S.</span><small>${t('jarvis_sub')}</small></div>
-        <div class="vs-mid" aria-hidden="true"><span>vs</span><i class="vs-track"><i style="width:${reports.length ? (jarvis.length / reports.length) * 100 : 50}%"></i></i></div>
-        <div class="vs-side vs-ultron"><b>${ultron.length}</b><span>U.L.T.R.O.N.</span><small>${t('ultron_sub')}</small></div>
-      </div>
-    </section>
 
-    <section class="def-panels">
-      <section class="dpanel dp-jarvis" aria-labelledby="jTitle">
-        <header class="dp-head">
-          <span class="dp-mark" aria-hidden="true">${icon('check')}</span>
-          <div><h2 id="jTitle">J.A.R.V.I.S.</h2><p>${t('jarvis_sub')}</p></div>
-          <b class="dp-count">${jarvis.length}</b>
-        </header>
-        ${jarvis.length ? `<ul class="dlist">${jarvis.map(r => defenceItem(r, moved)).join('')}</ul>` : `<p class="dp-empty">${t('jarvis_empty')}</p>`}
+      <header class="def-head">
+        <p class="doom-kicker">${t('doom_kicker')}</p>
+        <h1>${t('defence_title')}</h1>
+        <p>${t('defence_sub')}</p>
+      </header>
+
+      <section class="doom-war" aria-label="${esc(t('doom_control'))}">
+        <div class="war-side war-j">
+          <span class="war-emblem">${jarvisEmblem()}</span>
+          <span class="war-name">J.A.R.V.I.S.</span>
+          <span class="war-sub">${t('jarvis_sub')}</span>
+          <b class="war-count">${jarvis.length}</b>
+        </div>
+
+        <div class="threat tb-${th.band}" role="img" aria-label="${esc(t('threat_title'))}: ${esc(t('threat_' + th.band))}, ${th.index}/100">
+          <div class="radar" aria-hidden="true"></div>
+          ${threatDial(th)}
+          <div class="threat-core">
+            <span class="threat-label">${t('threat_title')}</span>
+            <b class="threat-num">${th.index}</b>
+            <span class="threat-band">${t('threat_' + th.band)}</span>
+          </div>
+          <p class="threat-formula">${t('threat_formula', { open: th.open, total: th.total })}</p>
+          <details class="threat-how"><summary>${t('threat_how')}</summary><p>${t('threat_how_text')}</p></details>
+        </div>
+
+        <div class="war-side war-u">
+          ${embers(16)}
+          <span class="war-emblem">${ultronEmblem()}</span>
+          <span class="war-name glitch" data-text="U.L.T.R.O.N.">U.L.T.R.O.N.</span>
+          <span class="war-sub">${t('ultron_sub')}</span>
+          <b class="war-count">${ultron.length}</b>
+        </div>
+
+        <div class="doom-clock ${oldest ? '' : 'stopped'}">
+          <span class="dc-label">${icon('alert')}${t('doom_clock')}</span>
+          ${oldest
+            ? `<span class="dc-text">${t('doom_clock_text', { id: `<a href="#/admin/${esc(oldest.id)}">${esc(oldest.id)}</a>` })}</span>
+               <b class="dc-time" id="doomClock" data-since="${esc(oldest.createdAt)}">${fmtElapsed(Date.now() - new Date(oldest.createdAt))}</b>`
+            : `<span class="dc-text">${t('doom_clock_none')}</span><b class="dc-time">00:00:00</b>`}
+        </div>
+
+        <div class="war-control">
+          <div class="control-labels"><span>${t('doom_control')}</span><span class="control-verdict cv-${status}">${t('doom_status_' + status)}</span></div>
+          <div class="control-bar" role="img" aria-label="${esc(t('doom_control'))}: J.A.R.V.I.S. ${control}%, U.L.T.R.O.N. ${100 - control}%">
+            <i class="cb-j" style="width:${control}%"><span>${control}%</span></i>
+            <i class="cb-spark" style="left:${control}%"></i>
+            <i class="cb-u"><span>${100 - control}%</span></i>
+          </div>
+        </div>
       </section>
-      <section class="dpanel dp-ultron" aria-labelledby="uTitle">
-        <header class="dp-head">
-          <span class="dp-mark" aria-hidden="true">${icon('alert')}</span>
-          <div><h2 id="uTitle">U.L.T.R.O.N.</h2><p>${t('ultron_sub')}</p></div>
-          <b class="dp-count">${ultron.length}</b>
-        </header>
-        ${ultron.length ? ['awaiting', 'inconclusive', 'suspicious'].filter(g => groups[g].length).map(g => `
-          <h3 class="dp-group">${t('grp_' + g)} <span>${groups[g].length}</span></h3>
-          <ul class="dlist">${groups[g].map(r => defenceItem(r, moved)).join('')}</ul>`).join('') : `<p class="dp-empty">${t('ultron_empty')}</p>`}
-      </section>
-    </section>
 
-    <section class="slip def-compare" aria-labelledby="cmpTitle">
-      <h2 class="section-title" id="cmpTitle">${t('cmp_title')}</h2>
-      <p class="muted" style="margin-top:-6px">${t('cmp_sub')}</p>
-      <div class="metrics">
-        ${[['false_positive', 'm_false_positive'], ['confirmed', 'm_confirmed'], ['missed', 'm_missed'], ['inconclusive', 'm_inconclusive']].map(([k, key]) => `
-          <div class="metric mt-${k}"><b>${cmpCount(k)}</b><span>${t(key)}</span><small>${t(key + '_d')}</small></div>`).join('')}
-      </div>
-      <p class="agreement">${decided.length ? t('agreement', { pct: Math.round((agree / decided.length) * 100), n: decided.length }) : t('agreement_none')}</p>
-      <div class="table-wrap">
-        <table class="matrix">
-          <caption class="sr-only">${t('matrix_caption')}</caption>
-          <thead><tr><th scope="col">${icon('cpu')} ${t('mx_auto')}</th>${manCols.map(m => `<th scope="col" class="num">${m === 'unreviewed' ? t('mx_unreviewed') : t('verdict_' + m)}</th>`).join('')}</tr></thead>
-          <tbody>${autoRows.map(a => `<tr><th scope="row">${a === 'na' ? t('mx_na') : t('risk_' + a)}</th>${manCols.map(m => {
-            const n = cell(a, m);
-            return `<td class="num ${n && isFP(a, m) ? 'mx-fp' : ''} ${n && isMiss(a, m) ? 'mx-miss' : ''} ${n ? '' : 'mx-zero'}">${n}</td>`;
-          }).join('')}</tr>`).join('')}</tbody>
-        </table>
-      </div>
-      <p class="mx-legend"><span class="lg-fp"></span>${t('m_false_positive_d')} <span class="lg-miss"></span>${t('m_missed_d')}</p>
-      <div class="note info limits">${icon('info')}<p><b>${t('limits_title')}</b><br>${t('limits_text')}</p></div>
-    </section>
+      <section class="def-panels">
+        <section class="dpanel dp-jarvis" aria-labelledby="jTitle">
+          <header class="dp-head">
+            <span class="dp-mark">${jarvisEmblem()}</span>
+            <div><h2 id="jTitle">J.A.R.V.I.S.</h2><p>${t('jarvis_sub')}</p></div>
+            <b class="dp-count">${jarvis.length}</b>
+          </header>
+          ${jarvis.length ? `<ul class="dlist">${jarvis.map(r => defenceItem(r, moved)).join('')}</ul>` : `<p class="dp-empty">${t('jarvis_empty')}</p>`}
+        </section>
+        <section class="dpanel dp-ultron" aria-labelledby="uTitle">
+          ${embers(10)}
+          <header class="dp-head">
+            <span class="dp-mark">${ultronEmblem()}</span>
+            <div><h2 id="uTitle">U.L.T.R.O.N.</h2><p>${t('ultron_sub')}</p></div>
+            <b class="dp-count">${ultron.length}</b>
+          </header>
+          ${ultron.length ? ['awaiting', 'inconclusive', 'suspicious'].filter(g => groups[g].length).map(g => `
+            <h3 class="dp-group grp-${g}">${t('grp_' + g)} <span>${groups[g].length}</span></h3>
+            <ul class="dlist">${groups[g].map(r => defenceItem(r, moved)).join('')}</ul>`).join('') : `<p class="dp-empty">${t('ultron_empty')}</p>`}
+        </section>
+      </section>
+
+      <section class="def-compare" aria-labelledby="cmpTitle">
+        <div class="cmp-head">
+          <span class="cmp-vs">${icon('cpu')}<b>${t('doom_machine')}</b><em>vs</em><b>${t('doom_human')}</b>${icon('userCheck')}</span>
+          <h2 id="cmpTitle">${t('cmp_title')}</h2>
+          <p>${t('cmp_sub')}</p>
+        </div>
+        <div class="metrics">
+          ${[['false_positive', 'm_false_positive'], ['confirmed', 'm_confirmed'], ['missed', 'm_missed'], ['inconclusive', 'm_inconclusive']].map(([k, key]) => `
+            <div class="metric mt-${k}"><b>${cmpCount(k)}</b><span>${t(key)}</span><small>${t(key + '_d')}</small></div>`).join('')}
+        </div>
+        <p class="agreement">${decided.length ? t('agreement', { pct: Math.round((agree / decided.length) * 100), n: decided.length }) : t('agreement_none')}</p>
+        <div class="table-wrap">
+          <table class="matrix">
+            <caption class="sr-only">${t('matrix_caption')}</caption>
+            <thead><tr><th scope="col">${icon('cpu')} ${t('mx_auto')}</th>${manCols.map(m => `<th scope="col" class="num">${m === 'unreviewed' ? t('mx_unreviewed') : t('verdict_' + m)}</th>`).join('')}</tr></thead>
+            <tbody>${autoRows.map(a => `<tr><th scope="row">${a === 'na' ? t('mx_na') : t('risk_' + a)}</th>${manCols.map(m => {
+              const n = cell(a, m);
+              return `<td class="num ${n && isFP(a, m) ? 'mx-fp' : ''} ${n && isMiss(a, m) ? 'mx-miss' : ''} ${n ? '' : 'mx-zero'}">${n}</td>`;
+            }).join('')}</tr>`).join('')}</tbody>
+          </table>
+        </div>
+        <p class="mx-legend"><span class="lg-fp"></span>${t('m_false_positive_d')} <span class="lg-miss"></span>${t('m_missed_d')}</p>
+        <div class="limits">${icon('info')}<p><b>${t('limits_title')}</b><br>${t('limits_text')}</p></div>
+      </section>
+    </div>
   </div>`);
 
   $('#refreshBtn').addEventListener('click', () => renderDefence());
+  $('#replayBtn').addEventListener('click', () => playDoomIntro(th, reports.length, true));
+  const clock = $('#doomClock');
+  if (clock) {
+    const since = new Date(clock.dataset.since).getTime();
+    window.__doomTimer = setInterval(() => {
+      if (!clock.isConnected) { clearInterval(window.__doomTimer); window.__doomTimer = null; return; }
+      clock.textContent = fmtElapsed(Date.now() - since);
+    }, 1000);
+  }
+  playDoomIntro(th, reports.length);
   $('#seedBtn').addEventListener('click', async () => {
     const b = $('#seedBtn'); b.disabled = true;
     try { await DB.seedDemo(); toast(t('demo_loaded')); renderDefence(); }
