@@ -3,6 +3,8 @@
    ---------------------------------------------------------
    Single-page app: the part after # in the URL decides which
    page is shown, e.g.  #/check  #/report  #/learn/upi
+   Data always goes through DB.* (db.js) and the checker
+   through Checker.* (rules.js) — nothing here is hard-coded.
    ========================================================= */
 
 /* ---------- tiny helpers ---------- */
@@ -10,32 +12,67 @@ const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const view = () => document.getElementById('view');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const STATUSES = ['submitted', 'under_review', 'in_progress', 'resolved', 'closed'];
 const CATEGORIES = ['upi', 'banking', 'phishing', 'otp', 'job', 'shopping', 'impersonation', 'social', 'other'];
+const FLOW = ['submitted', 'under_review', 'in_progress', 'resolved'];
 
 const money = n => '₹' + Number(n || 0).toLocaleString('en-IN');
+const locale = () => (LANG === 'hi' ? 'hi-IN' : 'en-IN');
 const fmtDate = iso => {
   if (!iso) return '—';
   const d = new Date(iso);
-  return d.toLocaleDateString(LANG === 'hi' ? 'hi-IN' : 'en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  return isNaN(d) ? '—' : d.toLocaleDateString(locale(), { day: 'numeric', month: 'short', year: 'numeric' });
 };
 const fmtDateTime = iso => {
   if (!iso) return '—';
   const d = new Date(iso);
-  return d.toLocaleString(LANG === 'hi' ? 'hi-IN' : 'en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  return isNaN(d) ? '—' : d.toLocaleString(locale(), { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 };
-const statusBadge = s => `<span class="badge st-${esc(s)}">${esc(t('status_' + s))}</span>`;
+const statusBadge = (s, cls = '') => `<span class="badge st-${esc(s)} ${cls}">${esc(t('status_' + s))}</span>`;
 const moduleById = id => MODULES.find(m => m.id === id);
+const scamIcon = id => icon(SCAM_ICON[id] || 'other');
+
+// plural-aware text: uses key_one when n === 1 and that key exists
+function tp(key, n, vars = {}) {
+  const k = n === 1 && (I18N[LANG][key + '_one'] || I18N.en[key + '_one']) ? key + '_one' : key;
+  return t(k, { n, ...vars });
+}
 
 function toast(msg, kind = 'ok') {
   const el = document.createElement('div');
-  el.className = `toast ${kind}`;
+  el.className = `toast t-${kind}`;
   el.setAttribute('role', 'status');
-  el.textContent = msg;
-  document.body.appendChild(el);
-  setTimeout(() => el.classList.add('show'), 10);
+  el.innerHTML = `${icon(kind === 'ok' ? 'check' : kind === 'warn' ? 'alert' : 'info')}<span>${esc(msg)}</span>`;
+  $('#toasts').appendChild(el);
+  requestAnimationFrame(() => el.classList.add('show'));
   setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 300); }, 2800);
+}
+
+/* ---------- tooltip for highlighted phrases (keyboard + touch friendly) ---------- */
+function setupTooltips() {
+  const tip = $('#tip');
+  let current = null;
+  const show = el => {
+    current = el;
+    tip.textContent = el.dataset.tip;
+    tip.hidden = false;
+    el.setAttribute('aria-describedby', 'tip');
+    const r = el.getBoundingClientRect();
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    let left = Math.min(Math.max(8, r.left), window.innerWidth - tw - 8);
+    let top = r.top - th - 8;
+    if (top < 70) top = r.bottom + 8;
+    tip.style.left = left + 'px';
+    tip.style.top = top + 'px';
+  };
+  const hide = () => { if (current) current.removeAttribute('aria-describedby'); current = null; tip.hidden = true; };
+  document.addEventListener('mouseover', e => { const el = e.target.closest('[data-tip]'); if (el) show(el); else if (current && !current.contains(e.target)) hide(); });
+  document.addEventListener('focusin', e => { const el = e.target.closest('[data-tip]'); if (el) show(el); else hide(); });
+  document.addEventListener('focusout', hide);
+  window.addEventListener('scroll', hide, { passive: true });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); });
 }
 
 /* ---------- learner (for quiz progress) ---------- */
@@ -65,18 +102,30 @@ const routes = [
   [/^#\/admin\/([\w-]+)$/, renderAdminReport, 'admin']
 ];
 
+function setView(html) {
+  const v = view();
+  v.innerHTML = html;
+  v.classList.remove('enter');
+  void v.offsetWidth;            // restart the entrance animation
+  v.classList.add('enter');
+}
+
 async function router() {
   const hash = location.hash || '#/';
   for (const [re, fn, nav] of routes) {
     const m = hash.match(re);
     if (!m) continue;
-    $$('#nav a').forEach(a => a.classList.toggle('active', a.dataset.route === nav));
-    closeMenu();
-    view().innerHTML = `<div class="loading">${t('loading')}</div>`;
+    $$('#nav a, #tabbar a').forEach(a => {
+      const on = a.dataset.route === nav;
+      a.classList.toggle('active', on);
+      if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    });
+    $('#toasts').innerHTML = ''; $('#tip').hidden = true;
+    view().innerHTML = `<div class="loading" role="status">${t('loading')}</div>`;
     try { await fn(...m.slice(1)); }
     catch (e) {
       console.error(e);
-      view().innerHTML = `<div class="card alert error">${t('error_generic')}<br><small>${esc(e.message)}</small></div>`;
+      setView(`<div class="wrap page"><div class="note error" role="alert">${icon('alert')}<p><b>${t('error_generic')}</b><br>${esc(e.message)}</p></div></div>`);
     }
     window.scrollTo(0, 0);
     view().focus({ preventScroll: true });
@@ -88,66 +137,161 @@ async function router() {
 /* =========================================================
    SHELL (header, footer, language)
    ========================================================= */
-function applyShellText() {
-  $$('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
-  $('#langBtn').textContent = t('lang_toggle');
-  $('#langBtn').setAttribute('lang', LANG === 'en' ? 'hi' : 'en');
-  const banner = $('#dbBanner');
-  if (DB.mode === 'firebase') { banner.className = 'banner cloud'; banner.textContent = '☁ ' + t('db_cloud'); }
-  else if (DB.failed) { banner.className = 'banner warn'; banner.textContent = '⚠ ' + t('db_failed'); }
-  else { banner.className = 'banner local'; banner.textContent = 'ℹ ' + t('db_local'); }
+function paintShellOnce() {
+  $$('[data-mark]').forEach(el => { el.outerHTML = brandMark(34); });
+  $$('[data-icon]').forEach(el => { el.outerHTML = icon(el.dataset.icon); });
+  $$('[data-guilloche]').forEach(el => { el.innerHTML = guilloche({ opacity: .16 }); });
 }
 
-function closeMenu() { $('#nav').classList.remove('open'); $('#menuBtn').setAttribute('aria-expanded', 'false'); }
+function applyShellText() {
+  $$('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
+  $$('[data-i18n-aria]').forEach(el => { el.setAttribute('aria-label', t(el.dataset.i18nAria)); });
+  const lb = $('#langBtn');
+  $('.lang-label', lb).textContent = t('lang_toggle');
+  $('.lang-label', lb).setAttribute('lang', LANG === 'en' ? 'hi' : 'en');
+  lb.setAttribute('aria-label', t('lang_switch_aria'));
+  document.title = t('doc_title');
+  const banner = $('#dbBanner');
+  let cls = 'local', msg = t('db_local');
+  if (DB.mode === 'firebase') { cls = 'cloud'; msg = t('db_cloud'); }
+  else if (DB.failed) { cls = 'warn'; msg = t('db_failed'); }
+  banner.className = 'banner ' + cls;
+  banner.innerHTML = `<span class="dot" aria-hidden="true"></span><span>${esc(msg)}</span>`;
+}
+
+/* ---------- shared pieces ---------- */
+function scaleHtml(score, labels = true) {
+  const pos = Math.max(1, Math.min(99, score));
+  return `<div class="scale" style="--pos:${pos}%" role="img" aria-label="${esc(t('risk_score'))}: ${score}/100">
+    <div class="scale-track"><span></span><span></span><span></span></div>
+    <i class="scale-pin"></i>
+    ${labels ? `<div class="scale-labels" aria-hidden="true"><span>${t('risk_low')}</span><span>${t('risk_medium')}</span><span>${t('risk_high')}</span></div>` : ''}
+  </div>`;
+}
 
 /* =========================================================
    HOME
    ========================================================= */
+let specimenIdx = 0;
+
+function specimenHtml() {
+  const s = SAMPLES[specimenIdx % SAMPLES.length];
+  const res = Checker.analyze(s.text, 'auto', LANG);   // the real rule engine, not a mock
+  const top = res.findings.slice(0, 3);
+  const body = (res.highlightHtml || '').replace(/ tabindex="0"/g, '').replace(/ title="[^"]*"/g, '') || (res.findings.length ? `<mark class="hl">${esc(res.text)}</mark>` : esc(res.text));
+  return `
+    <div class="specimen-head">
+      <span class="live-dot">${t('spec_live')}</span>
+      <span>${t('spec_example')}: <b>${esc(L(s.label))}</b></span>
+    </div>
+    <div class="specimen-msg hl-reveal" lang="${/[ऀ-ॿ]/.test(s.text) ? 'hi' : 'en'}">${body}</div>
+    ${top.length ? `<ul class="specimen-notes">${top.map(f => `
+      <li><i class="pin" aria-hidden="true"></i><span>${esc(L(f.title))}</span><span class="pts">+${f.weight}</span></li>`).join('')}
+    </ul>` : `<ul class="specimen-notes"><li><i class="pin" style="background:var(--safe)" aria-hidden="true"></i><span>${t('risk_none')}</span><span class="pts">0</span></li></ul>`}
+    <div class="specimen-foot lvl-${res.level}">
+      <span class="verdict-text" style="color:var(--lvl)">${t('risk_' + res.level)} <span class="muted" style="font-weight:500">${res.score}/100</span></span>
+      ${scaleHtml(res.score, false)}
+      <button type="button" class="btn sm ghost" id="specNext">${icon('refresh')}${t('spec_next')}</button>
+    </div>`;
+}
+
+function bindSpecimen() {
+  $('#specNext').addEventListener('click', () => {
+    specimenIdx++;
+    $('#specimen').innerHTML = specimenHtml();
+    bindSpecimen();
+    $('#specNext').focus();
+  });
+}
+
 async function renderHome() {
   let stats = { checks: 0, reports: 0, attempts: 0 };
   try { stats = await DB.getStats(); } catch (e) { console.warn(e); }
+  const n = v => `<span class="n">${Number(v).toLocaleString(locale())}</span>`;
 
-  view().innerHTML = `
-  <section class="hero">
-    <span class="eyebrow">${t('home_badge')}</span>
-    <h1>${t('home_title')}</h1>
-    <p>${t('home_sub')}</p>
-    <div class="hero-actions">
-      <a class="btn primary lg" href="#/check">🔍 ${t('home_cta_check')}</a>
-      <a class="btn light lg" href="#/learn">🎓 ${t('home_cta_learn')}</a>
+  setView(`
+  <section class="hero on-dark">
+    <div class="hero-art">${guilloche({ opacity: .22 })}</div>
+    <div class="hero-art-2">${guilloche({ rings: 10, lobes: 14, opacity: .16 })}</div>
+    <div class="wrap hero-inner">
+      <div>
+        <h1>${t('home_title')}</h1>
+        <p class="hero-sub">${t('home_sub')}</p>
+        <div class="actions">
+          <a class="btn marigold lg" href="#/check">${icon('scan')}${t('home_cta_check')}</a>
+          <a class="btn on-dark-ghost lg" href="#/learn">${t('home_cta_learn')}</a>
+        </div>
+        <p class="hero-privacy">${icon('lock')}<span>${t('home_privacy')}</span></p>
+      </div>
+      <div class="specimen" id="specimen" aria-live="polite">${specimenHtml()}</div>
     </div>
   </section>
 
-  <section class="stats">
-    <div class="stat"><b>${stats.checks}</b><span>${t('stat_checks')}</span></div>
-    <div class="stat"><b>${stats.reports}</b><span>${t('stat_reports')}</span></div>
-    <div class="stat"><b>${stats.attempts}</b><span>${t('stat_quizzes')}</span></div>
-    <div class="stat"><b>${Checker.RULE_COUNT}</b><span>${t('stat_rules')}</span></div>
-  </section>
-
-  <section class="grid3">
-    <a class="card feature" href="#/check"><div class="ficon">🔍</div><h3>${t('feat_check_title')}</h3><p>${t('feat_check_desc')}</p></a>
-    <a class="card feature" href="#/report"><div class="ficon">📝</div><h3>${t('feat_report_title')}</h3><p>${t('feat_report_desc')}</p></a>
-    <a class="card feature" href="#/learn"><div class="ficon">🎓</div><h3>${t('feat_learn_title')}</h3><p>${t('feat_learn_desc')}</p></a>
-  </section>
-
-  <section class="card">
-    <h2>${t('how_title')}</h2>
-    <ol class="steps">
-      <li><span>1</span><div><b>${t('how_1_t')}</b><p>${t('how_1')}</p></div></li>
-      <li><span>2</span><div><b>${t('how_2_t')}</b><p>${t('how_2')}</p></div></li>
-      <li><span>3</span><div><b>${t('how_3_t')}</b><p>${t('how_3')}</p></div></li>
-    </ol>
-  </section>
-
-  <section class="card helpline">
-    <div class="hl-num">1930</div>
-    <div>
-      <h2>${t('helpline_title')}</h2>
-      <p>${t('helpline_text')}</p>
-      <a class="btn danger" href="https://cybercrime.gov.in" target="_blank" rel="noopener">${t('open_portal')} ↗</a>
+  <section class="ledger">
+    <div class="wrap">
+      <p class="ledger-text">${tp('ledger_checks', stats.checks, { n: n(stats.checks) })} ${tp('ledger_reports', stats.reports, { n: n(stats.reports) })} ${tp('ledger_quizzes', stats.attempts, { n: n(stats.attempts) })}</p>
+      <p class="ledger-foot">${t('ledger_foot', { rules: Checker.RULE_COUNT })}</p>
     </div>
-  </section>`;
+  </section>
+
+  <section class="flow" aria-labelledby="flowTitle">
+    <div class="wrap">
+      <div class="flow-head"><h2 class="section-title" id="flowTitle">${t('flow_title')}</h2></div>
+      <ol class="flow-list">
+        <li><a class="flow-row" href="#/check">
+          <span class="flow-num">1</span>
+          <span class="flow-verb">${t('flow_check')}${icon('arrowRight')}</span>
+          <p class="flow-desc"><b>${t('feat_check_title')}</b>${t('feat_check_desc')}</p>
+          <span class="flow-art" aria-hidden="true"><span class="mini-scale" style="display:block">${scaleHtml(72)}</span></span>
+        </a></li>
+        <li><a class="flow-row" href="#/report">
+          <span class="flow-num">2</span>
+          <span class="flow-verb">${t('flow_report')}${icon('arrowRight')}</span>
+          <p class="flow-desc"><b>${t('feat_report_title')}</b>${t('feat_report_desc')}</p>
+          <span class="flow-art" aria-hidden="true"><span class="mini-token" style="display:block"><small>${t('tracking_id')}</small>CK-7Q2M4A</span></span>
+        </a></li>
+        <li><a class="flow-row" href="#/track">
+          <span class="flow-num">3</span>
+          <span class="flow-verb">${t('flow_track')}${icon('arrowRight')}</span>
+          <p class="flow-desc"><b>${t('track_title')}</b>${t('flow_track_desc')}</p>
+          <span class="flow-art" aria-hidden="true"><span class="mini-journey"><i></i><s></s><i></i><s></s><i class="now"></i><s class="next"></s><i class="next"></i></span></span>
+        </a></li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="learn-band" aria-labelledby="learnTitle">
+    <div class="wrap learn-band-inner">
+      <div>
+        <h2 id="learnTitle">${t('learn_band_title')}</h2>
+        <p class="lede">${t('learn_band_text')}</p>
+        <a class="btn primary lg" href="#/learn">${icon('learn')}${t('home_cta_learn')}</a>
+      </div>
+      <ul class="lesson-index">
+        ${MODULES.map(m => `
+          <li><a href="#/learn/${m.id}">
+            <span class="li-icon">${scamIcon(m.id)}</span>
+            <span><b>${esc(L(m.title))}</b><span class="li-sum">${esc(L(m.summary))}</span></span>
+            ${icon('arrowRight', 'go')}
+          </a></li>`).join('')}
+      </ul>
+    </div>
+  </section>
+
+  <section class="helpline on-dark" aria-labelledby="hlTitle">
+    <div class="wrap helpline-inner">
+      <a class="helpline-num" href="tel:1930" aria-label="${esc(t('call_1930'))}">1930</a>
+      <div>
+        <h2 id="hlTitle">${t('helpline_title')}</h2>
+        <p>${t('helpline_text')}</p>
+        <div class="actions">
+          <a class="btn light lg" href="tel:1930">${icon('phone')}${t('call_1930')}</a>
+          <a class="btn on-dark-ghost lg" href="https://cybercrime.gov.in" target="_blank" rel="noopener">${t('open_portal')}${icon('external')}</a>
+        </div>
+      </div>
+    </div>
+  </section>`);
+  bindSpecimen();
 }
 
 /* =========================================================
@@ -157,122 +301,217 @@ let checkType = 'auto';
 
 function renderCheck() {
   const types = ['auto', 'link', 'message', 'email'];
-  view().innerHTML = `
-  <section class="page-head">
-    <h1>🔍 ${t('check_title')}</h1>
-    <p>${t('check_sub')}</p>
-  </section>
+  const watch = [['otp', 'watch_otp'], ['link', 'watch_links'], ['alert', 'watch_threat'], ['qr', 'watch_money'], ['otp', 'watch_remote'], ['arrest', 'watch_arrest']];
 
-  <div class="card">
-    <fieldset class="seg">
-      <legend>${t('check_type_label')}</legend>
-      ${types.map(ty => `
-        <label class="seg-opt">
-          <input type="radio" name="ctype" value="${ty}" ${ty === checkType ? 'checked' : ''}>
-          <span>${t('type_' + ty)}</span>
-        </label>`).join('')}
-    </fieldset>
+  setView(`
+  <div class="wrap page">
+    <header class="page-head">
+      <h1>${t('check_title')}</h1>
+      <p>${t('check_sub')}</p>
+    </header>
 
-    <label for="chkInput" class="field-label">${t('check_input_label')}</label>
-    <textarea id="chkInput" rows="6" placeholder="${esc(t('check_placeholder'))}">${esc(lastCheck ? lastCheck.text : '')}</textarea>
+    <div class="check-layout">
+      <div class="slip check-slip" id="checkSlip">
+        <fieldset class="seg">
+          <legend>${t('check_type_label')}</legend>
+          ${types.map(ty => `
+            <label class="seg-opt">
+              <input type="radio" name="ctype" value="${ty}" ${ty === checkType ? 'checked' : ''}>
+              <span>${t('type_' + ty)}</span>
+            </label>`).join('')}
+        </fieldset>
 
-    <div class="samples">
-      <span>${t('samples_label')}</span>
-      ${SAMPLES.map((s, i) => `<button type="button" class="chip" data-sample="${i}">${esc(L(s.label))}</button>`).join('')}
+        <div class="check-field">
+          <label for="chkInput">${t('check_input_label')}</label>
+          <textarea id="chkInput" rows="7" placeholder="${esc(t('check_placeholder'))}" aria-describedby="chkErr" spellcheck="false">${esc(lastCheck ? lastCheck.text : '')}</textarea>
+          <span class="scanline" aria-hidden="true"></span>
+          <p class="field-error" id="chkErr" hidden>${icon('alert')}<span>${t('empty_input')}</span></p>
+        </div>
+
+        <div class="samples">
+          <span class="samples-label" id="samplesLbl">${t('samples_label')}</span>
+          <div class="chips" role="group" aria-labelledby="samplesLbl">
+            ${SAMPLES.map((s, i) => `<button type="button" class="chip" data-sample="${i}">${esc(L(s.label))}</button>`).join('')}
+          </div>
+        </div>
+
+        <div class="check-actions">
+          <div class="actions">
+            <button class="btn primary lg" id="chkBtn" type="button">${icon('scan')}<span>${t('check_btn')}</span></button>
+            <button class="btn quiet" id="chkClear" type="button">${t('check_clear')}</button>
+          </div>
+          <span class="kbd-hint"><kbd>Ctrl</kbd> + <kbd>Enter</kbd> ${t('check_kbd')}</span>
+        </div>
+      </div>
+
+      <aside class="check-aside" aria-labelledby="watchTitle">
+        <div>
+          <h2 id="watchTitle">${t('watch_title')}</h2>
+          <ul class="watch-list">${watch.map(([ic, k]) => `<li>${icon(ic)}<span>${t(k)}</span></li>`).join('')}</ul>
+        </div>
+        <div class="note info">${icon('lock')}<p>${t('check_privacy')}</p></div>
+      </aside>
     </div>
 
-    <div class="actions">
-      <button class="btn primary lg" id="chkBtn">${t('check_btn')}</button>
-      <button class="btn ghost" id="chkClear">${t('check_clear')}</button>
-    </div>
-  </div>
-
-  <div id="chkResult" aria-live="polite"></div>`;
+    <div id="chkResult" class="result" aria-live="polite"></div>
+  </div>`);
 
   const input = $('#chkInput');
   $$('input[name="ctype"]').forEach(r => r.addEventListener('change', e => { checkType = e.target.value; }));
   $$('[data-sample]').forEach(b => b.addEventListener('click', () => {
     input.value = SAMPLES[+b.dataset.sample].text;
+    clearInputError();
     runCheck();
   }));
-  $('#chkClear').addEventListener('click', () => { input.value = ''; $('#chkResult').innerHTML = ''; lastCheck = null; input.focus(); });
+  $('#chkClear').addEventListener('click', () => { input.value = ''; $('#chkResult').innerHTML = ''; lastCheck = null; clearInputError(); input.focus(); });
   $('#chkBtn').addEventListener('click', runCheck);
+  input.addEventListener('input', clearInputError);
   input.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) runCheck(); });
 
-  if (lastCheck) showResult(Checker.analyze(lastCheck.text, checkType, LANG));
+  if (lastCheck) showResult(Checker.analyze(lastCheck.text, checkType, LANG), false);
 }
 
+function clearInputError() {
+  const input = $('#chkInput');
+  if (!input) return;
+  input.removeAttribute('aria-invalid');
+  $('#chkErr').hidden = true;
+}
+
+let scanning = false;
 function runCheck() {
-  const text = $('#chkInput').value;
-  if (!text.trim()) { toast(t('empty_input'), 'warn'); $('#chkInput').focus(); return; }
+  if (scanning) return;
+  const input = $('#chkInput');
+  const text = input.value;
+  if (!text.trim()) {
+    input.setAttribute('aria-invalid', 'true');
+    $('#chkErr').hidden = false;
+    input.focus();
+    return;
+  }
   const res = Checker.analyze(text, checkType, LANG);
   lastCheck = res;
   DB.incrementChecks();
-  showResult(res);
-  $('#chkResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+  // A short, visible pass over the text so people see that something was read.
+  // The analysis itself is already complete — this delay is presentation only.
+  const delay = reducedMotion() ? 0 : 750;
+  const slip = $('#checkSlip'), btn = $('#chkBtn');
+  scanning = true;
+  slip.classList.add('is-scanning');
+  btn.classList.add('is-busy'); btn.setAttribute('aria-busy', 'true');
+  $('span', btn).textContent = t('checking');
+  $('#chkResult').innerHTML = `<p class="sr-only">${t('checking')}</p>`;
+  setTimeout(() => {
+    scanning = false;
+    if (!document.body.contains(slip)) return;
+    slip.classList.remove('is-scanning');
+    btn.classList.remove('is-busy'); btn.removeAttribute('aria-busy');
+    $('span', btn).textContent = t('check_btn');
+    showResult(res, true);
+    $('#chkResult').scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+  }, delay);
 }
 
-function showResult(res) {
+function stampSvg(score, level) {
+  return `<svg viewBox="0 0 160 160" aria-hidden="true">
+    <circle cx="80" cy="80" r="74" fill="none" stroke="currentColor" stroke-width="4"/>
+    <circle cx="80" cy="80" r="64" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 4"/>
+    <circle cx="80" cy="80" r="56" fill="var(--lvl-soft)" opacity=".6"/>
+    <text x="80" y="88" text-anchor="middle" class="stamp-score">${score}</text>
+    <text x="80" y="110" text-anchor="middle" class="stamp-of">/ 100</text>
+  </svg>`;
+}
+
+function urlLineHtml(u) {
+  if (!u.ok) return `<div class="url-line">${esc(u.url)}</div>`;
+  const lower = u.url.toLowerCase();
+  const afterScheme = lower.replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
+  const offset = lower.length - afterScheme.length;
+  const slash = afterScheme.search(/[/?#]/);
+  const authEnd = offset + (slash === -1 ? afterScheme.length : slash);
+  const idx = lower.lastIndexOf(u.domain, authEnd - u.domain.length);
+  if (idx < 0) return `<div class="url-line">${esc(u.url)}</div>`;
+  return `<div class="url-line">${esc(u.url.slice(0, idx))}<span class="url-domain">${esc(u.url.slice(idx, idx + u.domain.length))}</span>${esc(u.url.slice(idx + u.domain.length))}</div>`;
+}
+
+function findingEvidence(f) {
+  if (!f.detail) return '';
+  const isTextRule = !/^(url_|link$|email_)/.test(f.id);
+  if (isTextRule) return `<div class="evidence">${f.detail.split(' · ').map(d => `<span class="hlmark">${esc(d)}</span>`).join(' ')}</div>`;
+  return `<div class="evidence"><code>${esc(f.detail)}</code></div>`;
+}
+
+function showResult(res, animate) {
   if (!res) return;
+  const box = $('#chkResult');
   const levelText = t('risk_' + res.level);
-  const icon = { none: '✅', low: '🟡', medium: '🟠', high: '🔴' }[res.level];
+  const wClass = w => (w >= 25 ? 'w-high' : w >= 15 ? 'w-mid' : 'w-low');
 
-  const findingsHtml = res.findings.length ? `
-    <h3>${t('findings_title')} (${res.findings.length})</h3>
-    <ul class="findings">
-      ${res.findings.map(f => `
-        <li class="finding">
-          <span class="pts">+${f.weight}</span>
-          <div>
-            <b>${esc(L(f.title))}</b>
-            <p>${esc(L(f.explain))}</p>
-            ${f.detail ? `<code>${esc(f.detail)}</code>` : ''}
-          </div>
-        </li>`).join('')}
-    </ul>` : `<p class="none-text">${t('result_none_text')}</p>`;
-
-  const hl = res.highlightHtml && res.findings.length ? `
-    <h3>${t('highlighted_title')}</h3>
-    <p class="muted small">${t('hl_hint')}</p>
-    <div class="msg-box">${res.highlightHtml}</div>` : '';
-
-  const links = res.urls.length ? `
-    <h3>${t('link_analysis')}</h3>
-    ${res.urls.map(u => u.ok ? `
-      <div class="url-box">
-        <code class="url">${esc(u.url)}</code>
-        <div>${t('real_owner')}: <b class="owner">${esc(u.domain)}</b></div>
-      </div>` : `<div class="url-box">${t('couldnt_parse')} <code>${esc(u.url)}</code></div>`).join('')}` : '';
-
-  const showActions = res.score >= 30 && res.topModule;
-  const actions = res.topModule ? `
-    <h3>${t('next_steps')}</h3>
-    <div class="actions">
-      ${showActions ? `<a class="btn danger" href="#/report" id="reportThis">📝 ${t('btn_report_this')}</a>` : ''}
-      <a class="btn secondary" href="#/learn/${res.topModule}">🎓 ${t('btn_learn_this')}: ${esc(L(moduleById(res.topModule).title))}</a>
+  const findings = res.findings.length ? `
+    <div>
+      <h3 class="panel-title">${t('findings_title')} <small>${tp('findings_count', res.findings.length)}</small></h3>
+      <ol class="findings">
+        ${res.findings.map(f => `
+          <li class="finding">
+            <span class="finding-pts ${wClass(f.weight)}"><span aria-hidden="true">+${f.weight}</span><span class="sr-only">${t('points', { n: f.weight })}</span></span>
+            <div>
+              <b>${esc(L(f.title))}</b>
+              <p>${esc(L(f.explain))}</p>
+              ${findingEvidence(f)}
+            </div>
+          </li>`).join('')}
+      </ol>
     </div>` : '';
 
-  $('#chkResult').innerHTML = `
-  <div class="card result lvl-${res.level}">
-    <div class="result-head">
+  const marked = res.highlightHtml && res.findings.length ? `
+    <div class="sticky-col">
+      <h3 class="panel-title">${t('highlighted_title')}</h3>
+      <div class="marked ${animate ? 'hl-reveal' : ''}">${res.highlightHtml}</div>
+      <p class="muted small" style="margin-top:10px">${t('hl_hint')}</p>
+    </div>` : '';
+
+  const links = res.urls.length ? `
+    <div class="url-anatomy">
+      <h3 class="panel-title">${t('link_analysis')}</h3>
+      ${res.urls.map(u => `
+        <div class="url-card">
+          ${urlLineHtml(u)}
+          ${u.ok ? `<div class="url-owner">${t('real_owner')}: <b>${esc(u.domain)}</b></div>` : `<div class="url-owner">${t('couldnt_parse')}</div>`}
+        </div>`).join('')}
+    </div>` : '';
+
+  const showReport = res.score >= 30 && res.topModule;
+  const mod = res.topModule ? moduleById(res.topModule) : null;
+  const next = [];
+  if (res.level === 'high') next.push(`<a class="next-card urgent" href="tel:1930">${icon('phone')}<span><b>${t('next_lost_money')}</b><span>${t('next_lost_money_sub')}</span></span>${icon('arrowRight', 'go')}</a>`);
+  if (showReport) next.push(`<a class="next-card" href="#/report" id="reportThis">${icon('report')}<span><b>${t('btn_report_this')}</b><span>${t('next_report_sub')}</span></span>${icon('arrowRight', 'go')}</a>`);
+  if (mod) next.push(`<a class="next-card" href="#/learn/${mod.id}">${scamIcon(mod.id)}<span><b>${t('btn_learn_this')}</b><span>${esc(L(mod.title))}</span></span>${icon('arrowRight', 'go')}</a>`);
+
+  let body;
+  if (!res.findings.length) {
+    body = `<div class="result-grid"><div class="none-box" style="grid-column:1/-1">${icon('info')}<p>${t('result_none_text')}</p></div></div>${links}`;
+  } else if (res.mode === 'link') {
+    body = `<div class="result-grid">${links.replace('url-anatomy', 'url-anatomy" style="margin-top:0')}${findings}</div>`;
+  } else {
+    body = `<div class="result-grid">${marked || ''}${findings}</div>${links}`;
+  }
+
+  box.innerHTML = `
+    <section class="lvl-${res.level} ${animate ? 'stamp-in' : ''}" aria-labelledby="verdictTitle">
       <div class="verdict">
-        <span class="v-icon" aria-hidden="true">${icon}</span>
+        <div class="stamp">${stampSvg(res.score, res.level)}</div>
         <div>
-          <div class="v-level">${levelText}</div>
-          <div class="muted">${t('risk_score')}: <b>${res.score}</b>/100</div>
+          <h2 id="verdictTitle">${levelText}</h2>
+          <p>${t('verdict_' + res.level)} <span class="sr-only">${t('risk_score')}: ${res.score}/100.</span></p>
+          ${scaleHtml(res.score)}
         </div>
       </div>
-      <div class="meter" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${res.score}" aria-label="${t('risk_score')}">
-        <div class="meter-fill" style="width:${Math.max(res.score, 2)}%"></div>
-        <div class="meter-marks"><span>0</span><span>30</span><span>60</span><span>100</span></div>
-      </div>
-    </div>
-    ${findingsHtml}
-    ${hl}
-    ${links}
-    ${actions}
-    <p class="disclaimer">ⓘ ${t('result_disclaimer')}</p>
-  </div>`;
+      ${body}
+      ${next.length ? `<h3 class="panel-title" style="margin-top:32px">${t('next_steps')}</h3><div class="next" style="margin-top:0">${next.join('')}</div>` : ''}
+      <p class="disclaimer">${icon('info')}<span>${t('result_disclaimer')}</span></p>
+    </section>`;
+  $$('mark.hl[title]', box).forEach(m => m.removeAttribute('title'));
 }
 
 /* =========================================================
@@ -302,85 +541,155 @@ function renderReport() {
   const preDesc = pre ? `[${t('risk_score')}: ${pre.score}/100]\n${pre.text}\n\n` : '';
   const today = new Date().toISOString().slice(0, 10);
 
-  view().innerHTML = `
-  <section class="page-head">
-    <h1>📝 ${t('report_title')}</h1>
-    <p>${t('report_sub')}</p>
-  </section>
+  setView(`
+  <div class="wrap page">
+    <header class="page-head">
+      <h1>${t('report_title')}</h1>
+      <p>${t('report_sub')}</p>
+    </header>
 
-  <form class="card form" id="reportForm" novalidate>
-    ${pre ? `<div class="alert info">ⓘ ${t('prefilled_note')}</div>` : ''}
-    <div class="row2">
-      <div class="field">
-        <label for="rCat">${t('f_category')} <em>*</em></label>
-        <select id="rCat" required>
-          <option value="">${t('f_select')}</option>
-          ${CATEGORIES.map(c => `<option value="${c}" ${c === preCat ? 'selected' : ''}>${t('cat_' + c)}</option>`).join('')}
-        </select>
-      </div>
-      <div class="field">
-        <label for="rDate">${t('f_date')}</label>
-        <input type="date" id="rDate" max="${today}" value="${today}">
-      </div>
-    </div>
+    <div class="report-layout">
+      <form id="reportForm" novalidate>
+        ${pre ? `<div class="note info" style="margin-bottom:18px">${icon('info')}<p>${t('prefilled_note')}</p></div>` : ''}
+        <div id="rError" class="note error" role="alert" hidden style="margin-bottom:18px"></div>
 
-    <div class="field">
-      <label for="rDesc">${t('f_desc')} <em>*</em></label>
-      <textarea id="rDesc" rows="6" required placeholder="${esc(t('f_desc_ph'))}">${esc(preDesc)}</textarea>
-    </div>
+        <section class="slip form-step">
+          <div class="step-head"><span class="step-num">1</span><div><h2>${t('step1_title')}</h2><p>${t('step1_sub')}</p></div></div>
+          <fieldset class="cat-grid" id="rCatSet" aria-describedby="rCatErr">
+            <legend class="sr-only">${t('f_category')} (${t('f_required')})</legend>
+            ${CATEGORIES.map(c => `
+              <label class="cat-opt">
+                <input type="radio" name="rCat" value="${c}" ${c === preCat ? 'checked' : ''}>
+                <span>${scamIcon(c)}${t('cat_' + c)}</span>
+              </label>`).join('')}
+          </fieldset>
+          <p class="field-error" id="rCatErr" hidden>${icon('alert')}<span>${t('err_category')}</span></p>
+        </section>
 
-    <div class="row3">
-      <div class="field">
-        <label for="rAmount">${t('f_amount')} <small>(${t('f_optional')})</small></label>
-        <input type="number" id="rAmount" min="0" step="1" inputmode="numeric" placeholder="0">
-      </div>
-      <div class="field">
-        <label for="rName">${t('f_name')} <small>(${t('f_optional')})</small></label>
-        <input type="text" id="rName" autocomplete="name" maxlength="80">
-      </div>
-      <div class="field">
-        <label for="rContact">${t('f_contact')} <small>(${t('f_optional')})</small></label>
-        <input type="text" id="rContact" autocomplete="email" maxlength="80">
-      </div>
-    </div>
+        <section class="slip form-step">
+          <div class="step-head"><span class="step-num">2</span><div><h2>${t('step2_title')}</h2><p>${t('step2_sub')}</p></div></div>
+          <div class="field">
+            <label for="rDesc">${t('f_desc')}<span class="req" aria-hidden="true">*</span></label>
+            <textarea id="rDesc" rows="7" required aria-describedby="rDescCount rDescErr" placeholder="${esc(t('f_desc_ph'))}">${esc(preDesc)}</textarea>
+            <div class="counter" id="rDescCount"><span>${t('desc_min')}</span><span class="count" id="rDescN"></span></div>
+            <p class="field-error" id="rDescErr" hidden>${icon('alert')}<span>${t('err_desc')}</span></p>
+          </div>
+          <div class="row-2">
+            <div class="field">
+              <label for="rDate">${t('f_date')}</label>
+              <input type="date" id="rDate" max="${today}" value="${today}">
+            </div>
+            <div class="field">
+              <label for="rAmount">${t('f_amount')}<span class="opt">${t('f_optional')}</span></label>
+              <div class="input-wrap has-prefix"><span class="prefix" aria-hidden="true">₹</span><input type="number" id="rAmount" min="0" step="1" inputmode="numeric" placeholder="0"></div>
+            </div>
+          </div>
+        </section>
 
-    <div class="field">
-      <label for="rFile">${t('f_evidence')}</label>
-      <input type="file" id="rFile" accept="image/*">
-      <small class="muted">${t('f_evidence_hint')}</small>
-      <img id="rPreview" class="preview" alt="" hidden>
-    </div>
+        <section class="slip form-step">
+          <div class="step-head"><span class="step-num">3</span><div><h2>${t('step3_title')}</h2><p>${t('step3_sub')}</p></div></div>
+          <div class="field">
+            <span class="field-label" id="rFileLbl">${t('f_evidence')}<span class="opt">${t('f_optional')}</span></span>
+            <label class="dropzone" id="rDrop">
+              <span class="dz-icon">${icon('image')}</span>
+              <span><b>${t('dz_title')}</b><small>${t('f_evidence_hint')}</small></span>
+              <input type="file" id="rFile" accept="image/*" aria-labelledby="rFileLbl">
+            </label>
+            <div class="preview-wrap" id="rPrevWrap" hidden>
+              <img id="rPreview" class="preview" alt="">
+              <div><span class="small" id="rFileName"></span><br><button type="button" class="linkbtn small" id="rRemove">${t('dz_remove')}</button></div>
+            </div>
+          </div>
+          <div class="row-2">
+            <div class="field">
+              <label for="rName">${t('f_name')}<span class="opt">${t('f_optional')}</span></label>
+              <input type="text" id="rName" autocomplete="name" maxlength="80">
+            </div>
+            <div class="field">
+              <label for="rContact">${t('f_contact')}<span class="opt">${t('f_optional')}</span></label>
+              <input type="text" id="rContact" autocomplete="email" maxlength="80">
+            </div>
+          </div>
+          <p class="hint" style="margin-top:-6px">${t('contact_hint')}</p>
+        </section>
 
-    <div id="rError" class="alert error" role="alert" hidden></div>
-    <div class="actions">
-      <button type="submit" class="btn primary lg" id="rSubmit">${t('f_submit')}</button>
+        <div class="form-submit">
+          <button type="submit" class="btn primary lg" id="rSubmit">${t('f_submit')}</button>
+          <p>${t('submit_note')}</p>
+        </div>
+      </form>
+
+      <aside class="report-aside">
+        <div class="aside-1930">
+          <a class="num" href="tel:1930" aria-label="${esc(t('call_1930'))}">1930</a>
+          <p>${t('aside_1930')}</p>
+        </div>
+        <div class="slip aside-card">
+          <h2>${t('after_title')}</h2>
+          <ol class="aside-steps"><li>${t('after_1')}</li><li>${t('after_2')}</li><li>${t('after_3')}</li></ol>
+        </div>
+      </aside>
     </div>
-    <p class="muted small">⚠ ${t('urgent_note')}</p>
-  </form>`;
+  </div>`);
+
+  const desc = $('#rDesc');
+  const updateCount = () => {
+    const n = desc.value.trim().length;
+    const el = $('#rDescN');
+    el.textContent = n >= 20 ? t('desc_ok') : t('desc_count', { n, min: 20 });
+    el.classList.toggle('ok', n >= 20);
+    if (n >= 20) { desc.removeAttribute('aria-invalid'); $('#rDescErr').hidden = true; }
+  };
+  desc.addEventListener('input', updateCount);
+  updateCount();
+  $$('input[name="rCat"]').forEach(r => r.addEventListener('change', () => { $('#rCatSet').classList.remove('invalid'); $('#rCatErr').hidden = true; }));
 
   let evidence = null, evidenceName = '';
+  const clearFile = () => {
+    evidence = null; evidenceName = '';
+    $('#rFile').value = ''; $('#rPrevWrap').hidden = true;
+  };
   $('#rFile').addEventListener('change', async e => {
     const file = e.target.files[0];
-    evidence = null; $('#rPreview').hidden = true;
+    evidence = null; $('#rPrevWrap').hidden = true;
     if (!file) return;
     if (!file.type.startsWith('image/')) { toast(t('err_image'), 'warn'); e.target.value = ''; return; }
     try {
       evidence = await compressImage(file);
       evidenceName = file.name;
-      $('#rPreview').src = evidence; $('#rPreview').hidden = false;
+      $('#rPreview').src = evidence;
+      $('#rFileName').textContent = file.name;
+      $('#rPrevWrap').hidden = false;
     } catch (err) { toast(t('err_image'), 'warn'); }
   });
+  $('#rRemove').addEventListener('click', () => { clearFile(); $('#rFile').focus(); });
+  const drop = $('#rDrop');
+  ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, () => drop.classList.add('drag')));
+  ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, () => drop.classList.remove('drag')));
 
   $('#reportForm').addEventListener('submit', async e => {
     e.preventDefault();
     const err = $('#rError'); err.hidden = true;
-    const category = $('#rCat').value;
-    const description = $('#rDesc').value.trim();
-    if (!category) { err.textContent = t('err_category'); err.hidden = false; $('#rCat').focus(); return; }
-    if (description.length < 20) { err.textContent = t('err_desc'); err.hidden = false; $('#rDesc').focus(); return; }
+    const category = ($('input[name="rCat"]:checked') || {}).value || '';
+    const description = desc.value.trim();
+    const problems = [];
+    if (!category) {
+      $('#rCatSet').classList.add('invalid'); $('#rCatErr').hidden = false;
+      problems.push(['err_category', () => $('input[name="rCat"]').focus()]);
+    }
+    if (description.length < 20) {
+      desc.setAttribute('aria-invalid', 'true'); $('#rDescErr').hidden = false;
+      problems.push(['err_desc', () => desc.focus()]);
+    }
+    if (problems.length) {
+      err.innerHTML = `${icon('alert')}<p><b>${t('err_summary')}</b><br>${problems.map(p => t(p[0])).join('<br>')}</p>`;
+      err.hidden = false;
+      problems[0][1]();
+      return;
+    }
 
     const btn = $('#rSubmit');
-    btn.disabled = true; btn.textContent = t('submitting');
+    btn.disabled = true; btn.classList.add('is-busy'); btn.textContent = t('submitting');
     try {
       const id = await DB.addReport({
         category, description,
@@ -396,103 +705,148 @@ function renderReport() {
       showReportSuccess(id);
     } catch (ex) {
       console.error(ex);
-      err.textContent = t('error_generic') + ' ' + ex.message; err.hidden = false;
-      btn.disabled = false; btn.textContent = t('f_submit');
+      err.innerHTML = `${icon('alert')}<p><b>${t('error_generic')}</b><br>${esc(ex.message)}</p>`;
+      err.hidden = false; err.scrollIntoView({ block: 'center' });
+      btn.disabled = false; btn.classList.remove('is-busy'); btn.textContent = t('f_submit');
     }
   });
 }
 
 function showReportSuccess(id) {
-  view().innerHTML = `
-  <div class="card success-card">
-    <div class="big-icon">✅</div>
-    <h1>${t('report_success_title')}</h1>
-    <p>${t('report_success_text')}</p>
-    <div class="tracking-id" id="trackId">${esc(id)}</div>
-    <div class="actions center">
-      <button class="btn secondary" id="copyBtn">📋 ${t('btn_copy')}</button>
-      <a class="btn primary" href="#/track/${esc(id)}">${t('btn_track_it')} →</a>
+  setView(`
+  <div class="wrap page">
+    <div class="receipt-wrap">
+      <div class="done-mark">${icon('check')}</div>
+      <h1>${t('report_success_title')}</h1>
+      <p>${t('report_success_text')}</p>
+
+      <div class="receipt">
+        <div class="receipt-art">${guilloche({ opacity: .14 })}</div>
+        <div class="receipt-top">
+          <small>${t('tracking_id')}</small>
+          <div class="tracking-id" id="trackId">${esc(id)}</div>
+          <p class="muted small" style="margin:10px 0 0">${t('filed_on', { date: fmtDateTime(new Date().toISOString()) })}</p>
+        </div>
+        <div class="receipt-perf" aria-hidden="true"></div>
+        <div class="receipt-bottom">
+          <button class="btn ghost" id="copyBtn" type="button">${icon('copy')}${t('btn_copy')}</button>
+          <a class="btn primary" href="#/track/${esc(id)}">${icon('track')}${t('btn_track_it')}</a>
+        </div>
+      </div>
+
+      <div class="receipt-foot">
+        <div class="note warn" style="text-align:left">${icon('phone')}<p>${t('urgent_note')} <a href="tel:1930"><b>1930</b></a></p></div>
+        <a href="#/report" class="linkbtn" id="newReport">${t('btn_new_report')}</a>
+      </div>
     </div>
-    <p class="muted small">⚠ ${t('urgent_note')}</p>
-    <a href="#/report" class="link" id="newReport">${t('btn_new_report')}</a>
-  </div>`;
+  </div>`);
   $('#copyBtn').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(id); toast(t('copied')); }
-    catch (e) { toast(id); }
+    catch (e) {
+      const r = document.createRange(); r.selectNodeContents($('#trackId'));
+      const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+      toast(t('copy_manual'), 'info');
+    }
   });
-  $('#newReport').addEventListener('click', e => { e.preventDefault(); renderReport(); });
+  $('#newReport').addEventListener('click', e => { e.preventDefault(); renderReport(); window.scrollTo(0, 0); });
 }
 
 /* =========================================================
    FEATURE 2 — TRACK STATUS (citizen view)
    ========================================================= */
-function timelineHtml(report) {
-  const flow = ['submitted', 'under_review', 'in_progress', 'resolved'];
+function journeyHtml(report) {
   const closed = report.status === 'closed';
-  const current = closed ? flow.length : flow.indexOf(report.status);
-  return `
-  <ol class="timeline ${closed ? 'is-closed' : ''}">
-    ${flow.map((s, i) => `
-      <li class="${i < current ? 'done' : i === current ? 'current' : ''}">
-        <span class="dot">${i < current || (i === current && s === 'resolved') ? '✓' : i + 1}</span>
-        <span class="lbl">${t('status_' + s)}</span>
-      </li>`).join('')}
-    ${closed ? `<li class="current closed"><span class="dot">✕</span><span class="lbl">${t('status_closed')}</span></li>` : ''}
-  </ol>`;
+  const current = closed ? FLOW.length : FLOW.indexOf(report.status);
+  const notes = report.notes || [];
+  const when = s => {
+    if (s === 'submitted') return report.createdAt;
+    const n = notes.find(x => x.status === s);
+    return n ? n.at : null;
+  };
+  const items = FLOW.map((s, i) => {
+    const done = i < current, cur = i === current;
+    const final = cur && s === 'resolved';
+    const w = (done || cur) ? when(s) : null;
+    return `<li class="${done ? 'done' : cur ? 'current' : ''} ${final ? 'final' : ''}" ${cur ? 'aria-current="step"' : ''}>
+      <span class="dot">${done || final ? icon('check') : i + 1}</span>
+      <span class="lbl">${t('status_' + s)}</span>
+      ${w ? `<span class="when">${fmtDate(w)}</span>` : ''}
+    </li>`;
+  });
+  if (closed) items.push(`<li class="current closed" aria-current="step"><span class="dot">${icon('x')}</span><span class="lbl">${t('status_closed')}</span>${when('closed') ? `<span class="when">${fmtDate(when('closed'))}</span>` : ''}</li>`);
+  return `<ol class="journey" style="--n:${items.length}">${items.join('')}</ol>`;
 }
 
 function notesHtml(report) {
   const notes = (report.notes || []).slice().reverse();
-  if (!notes.length) return `<p class="muted">${t('no_notes')}</p>`;
-  return `<ul class="notes">${notes.map(n => `
+  if (!notes.length) return `<div class="empty">${icon('info')}<p>${t('no_notes')}</p></div>`;
+  return `<ul class="log">${notes.map(n => `
     <li>
-      <div class="note-head">${statusBadge(n.status)} <span class="muted small">${fmtDateTime(n.at)}</span></div>
-      ${n.text ? `<p>${esc(n.text)}</p>` : ''}
+      <time datetime="${esc(n.at)}">${fmtDateTime(n.at)}</time>
+      <div>${statusBadge(n.status)}${n.text ? `<p>${esc(n.text)}</p>` : ''}</div>
     </li>`).join('')}</ul>`;
 }
 
+function caseMeta(r, extended) {
+  const rows = [
+    [t('category'), t('cat_' + r.category)],
+    extended ? [t('f_date'), fmtDate(r.incidentDate)] : null,
+    [t('reported_on'), extended ? fmtDateTime(r.createdAt) : fmtDate(r.createdAt)],
+    [t('last_update'), fmtDate(r.updatedAt)],
+    (r.amount || extended) ? [t('amount'), r.amount ? money(r.amount) : '—'] : null
+  ];
+  if (extended) {
+    rows.push([t('reporter'), r.name ? esc(r.name) : `<span class="muted">${t('anonymous')}</span>`]);
+    rows.push([t('contact'), r.contact ? esc(r.contact) : `<span class="muted">${t('anonymous')}</span>`]);
+    if (r.riskScore != null) rows.push([t('risk_score'), `${esc(r.riskScore)}/100`]);
+  }
+  return `<dl class="meta">${rows.filter(Boolean).map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
+}
+
 async function renderTrack(id) {
-  view().innerHTML = `
-  <section class="page-head">
-    <h1>📍 ${t('track_title')}</h1>
-    <p>${t('track_sub')}</p>
-  </section>
-  <form class="card inline-form" id="trackForm">
-    <label for="tId" class="sr-only">${t('track_ph')}</label>
-    <input id="tId" placeholder="${t('track_ph')}" value="${esc(id || '')}" autocomplete="off" spellcheck="false">
-    <button class="btn primary" type="submit">${t('track_btn')}</button>
-  </form>
-  <div id="trackResult" aria-live="polite"></div>`;
+  setView(`
+  <div class="wrap page">
+    <header class="page-head">
+      <h1>${t('track_title')}</h1>
+      <p>${t('track_sub')}</p>
+    </header>
+    <form class="slip track-form" id="trackForm" role="search">
+      <label for="tId" class="sr-only">${t('tracking_id')}</label>
+      <input id="tId" placeholder="${esc(t('track_ph'))}" value="${esc(id || '')}" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20">
+      <button class="btn primary lg" type="submit">${icon('search')}${t('track_btn')}</button>
+    </form>
+    <p class="track-hint">${t('track_hint')}</p>
+    <div id="trackResult" aria-live="polite"></div>
+  </div>`);
 
   $('#trackForm').addEventListener('submit', e => {
     e.preventDefault();
     const v = $('#tId').value.trim().toUpperCase();
-    if (v) location.hash = '#/track/' + v;
+    if (!v) { $('#tId').focus(); return; }
+    if (location.hash === '#/track/' + v) router(); else location.hash = '#/track/' + v;
   });
-
   if (!id) return;
+
   const box = $('#trackResult');
-  box.innerHTML = `<div class="loading">${t('loading')}</div>`;
+  box.innerHTML = `<div class="loading" role="status">${t('loading')}</div>`;
   const r = await DB.getReport(id);
-  if (!r) { box.innerHTML = `<div class="card alert error">${t('track_not_found')}</div>`; return; }
+  if (!r) {
+    box.innerHTML = `<div class="case"><div class="empty" role="alert">${icon('search')}<p><b>${t('track_not_found_title', { id: esc(String(id).toUpperCase()) })}</b>${t('track_not_found')}</p></div></div>`;
+    return;
+  }
 
   box.innerHTML = `
-  <div class="card">
-    <div class="report-head">
-      <div><span class="muted small">ID</span><div class="tracking-id sm">${esc(r.id)}</div></div>
-      ${statusBadge(r.status)}
+  <article class="case">
+    <div class="case-head">
+      <div><small>${t('tracking_id')}</small><div class="tracking-id sm">${esc(r.id)}</div></div>
+      ${statusBadge(r.status, 'lg')}
     </div>
-    <dl class="meta">
-      <div><dt>${t('category')}</dt><dd>${t('cat_' + r.category)}</dd></div>
-      <div><dt>${t('reported_on')}</dt><dd>${fmtDate(r.createdAt)}</dd></div>
-      <div><dt>${t('last_update')}</dt><dd>${fmtDate(r.updatedAt)}</dd></div>
-      ${r.amount ? `<div><dt>${t('amount')}</dt><dd>${money(r.amount)}</dd></div>` : ''}
-    </dl>
-    <h3>${t('timeline_title')}</h3>
-    ${timelineHtml(r)}
-    <h3>${t('notes_title')}</h3>
+    ${caseMeta(r, false)}
+    <h2 class="sub-title" style="margin-top:30px">${t('timeline_title')}</h2>
+    ${journeyHtml(r)}
+    <h2 class="sub-title">${t('notes_title')}</h2>
     ${notesHtml(r)}
-  </div>`;
+  </article>`;
 }
 
 /* =========================================================
@@ -506,23 +860,32 @@ function progressFrom(attempts) {
   return { best, done, avg };
 }
 
+const dotsHtml = (score, total = 3) => `<span class="dots" role="img" aria-label="${esc(t('best_of', { score, total }))}">${Array.from({ length: total }, (_, i) => `<i class="${i < score ? 'on' : ''}"></i>`).join('')}</span>`;
+const lessonSegments = p => `<div class="segments" style="--n:${MODULES.length}" aria-hidden="true">${MODULES.map(m => `<i class="${p.done.includes(m.id) ? 'on' : p.best[m.id] != null ? 'part' : ''}"></i>`).join('')}</div>`;
+
 function nameForm(target) {
-  view().innerHTML = `
-  <section class="page-head">
-    <h1>🎓 ${t('learn_title')}</h1>
-    <p>${t('learn_sub')}</p>
-  </section>
-  <form class="card inline-form" id="nameForm">
-    <label for="lName" class="field-label">${t('your_name')}</label>
-    <div class="inline-row">
-      <input id="lName" placeholder="${esc(t('name_ph'))}" maxlength="40" required autocomplete="name">
-      <button class="btn primary" type="submit">${t('start_btn')}</button>
-    </div>
-  </form>`;
+  setView(`
+  <div class="wrap page">
+    <header class="page-head">
+      <h1>${t('learn_title')}</h1>
+      <p>${t('learn_sub')}</p>
+    </header>
+    <form class="slip name-gate" id="nameForm">
+      <h2 class="sub-title">${t('name_gate_title')}</h2>
+      <div class="field" style="margin-bottom:10px">
+        <label for="lName">${t('your_name')}</label>
+        <div class="inline-row">
+          <input id="lName" type="text" placeholder="${esc(t('name_ph'))}" maxlength="40" required autocomplete="given-name">
+          <button class="btn primary" type="submit">${t('start_btn')}</button>
+        </div>
+      </div>
+      <p class="hint">${t('name_hint')}</p>
+    </form>
+  </div>`);
   $('#nameForm').addEventListener('submit', e => {
     e.preventDefault();
     const n = $('#lName').value.trim();
-    if (!n) return;
+    if (!n) { $('#lName').setAttribute('aria-invalid', 'true'); $('#lName').focus(); return; }
     setLearner(n);
     target();
   });
@@ -534,36 +897,38 @@ async function renderLearn() {
   if (!learner) return nameForm(renderLearn);
   const attempts = await DB.listAttempts(learner.id);
   const p = progressFrom(attempts);
-  const pct = Math.round(p.done.length / MODULES.length * 100);
 
-  view().innerHTML = `
-  <section class="page-head">
-    <h1>🎓 ${t('learn_title')}</h1>
-    <p>${t('learn_sub')}</p>
-  </section>
+  setView(`
+  <div class="wrap page">
+    <header class="page-head">
+      <h1>${t('learn_title')}</h1>
+      <p>${t('learn_sub')}</p>
+    </header>
 
-  <div class="card progress-card">
-    <div>
-      <div class="hello">${t('hello')}, <b>${esc(learner.name)}</b> 👋 <button class="link small" id="switchUser">${t('change_name')}</button></div>
-      <div class="bar" aria-label="${t('modules_done')}"><div style="width:${pct}%"></div></div>
-      <div class="muted small">${t('modules_done')}: <b>${p.done.length}/${MODULES.length}</b> · ${t('avg_score')}: <b>${p.avg}%</b></div>
+    <div class="slip learner-bar">
+      <div>
+        <div class="hello">${t('hello')}, <b>${esc(learner.name)}</b> <button class="linkbtn" id="switchUser" type="button">${t('change_name')}</button></div>
+        ${lessonSegments(p)}
+        <div class="learner-meta">${t('learner_meta', { done: `<b>${p.done.length}</b>`, total: MODULES.length, avg: `<b>${p.avg}%</b>` })}</div>
+      </div>
+      <a class="btn ghost" href="#/progress">${icon('trophy')}${t('view_progress')}</a>
     </div>
-    <a class="btn secondary" href="#/progress">${t('view_progress')}</a>
-  </div>
 
-  <div class="grid-modules">
-    ${MODULES.map(m => {
-      const done = p.done.includes(m.id);
-      return `
-      <a class="card module ${done ? 'done' : ''}" href="#/learn/${m.id}">
-        <div class="m-top"><span class="m-icon">${m.icon}</span>${done ? `<span class="badge st-resolved">✓ ${t('completed_badge')}</span>` : ''}</div>
-        <h3>${esc(L(m.title))}</h3>
-        <p>${esc(L(m.summary))}</p>
-        <span class="m-cta">${done ? t('module_review') : t('module_start')} →</span>
-        ${p.best[m.id] != null ? `<span class="muted small">${t('best_score')}: ${p.best[m.id]}/3</span>` : ''}
-      </a>`;
-    }).join('')}
-  </div>`;
+    <ol class="syllabus">
+      ${MODULES.map((m, i) => {
+        const done = p.done.includes(m.id);
+        const best = p.best[m.id];
+        return `
+        <li class="${done ? 'done' : ''}"><a href="#/learn/${m.id}">
+          <span class="syl-num">${i + 1}</span>
+          <span class="syl-icon">${scamIcon(m.id)}</span>
+          <span class="syl-text"><b>${esc(L(m.title))}</b><span>${esc(L(m.summary))}</span></span>
+          <span class="syl-score">${done ? `<span class="badge st-resolved">${t('completed_badge')}</span>` : best != null ? `${dotsHtml(best)}<br>${t('best_score')}: ${best}/3` : t('not_started')}</span>
+          ${icon('arrowRight', 'syl-go')}
+        </a></li>`;
+      }).join('')}
+    </ol>
+  </div>`);
 
   $('#switchUser').addEventListener('click', () => { localStorage.removeItem('ck_learner'); renderLearn(); });
 }
@@ -573,39 +938,52 @@ function renderModule(id) {
   if (!m) { location.hash = '#/learn'; return; }
   const flags = m.sim.segments.filter(s => s.flag).length;
 
-  view().innerHTML = `
-  <a class="back" href="#/learn">← ${t('back_to_modules')}</a>
-  <section class="page-head">
-    <h1>${m.icon} ${esc(L(m.title))}</h1>
-    <p>${esc(L(m.summary))}</p>
-  </section>
+  setView(`
+  <div class="wrap page">
+    <a class="back" href="#/learn">${icon('arrowLeft')}${t('back_to_modules')}</a>
+    <header class="lesson-hero">
+      <span class="syl-icon">${scamIcon(m.id)}</span>
+      <div><h1>${esc(L(m.title))}</h1><p>${esc(L(m.summary))}</p></div>
+    </header>
 
-  <div class="card">
-    <h2>${t('how_it_works')}</h2>
-    <p>${esc(L(m.how))}</p>
-    <div class="two-col">
-      <div class="box red"><h3>🚩 ${t('red_flags')}</h3><ul>${L(m.redFlags).map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>
-      <div class="box green"><h3>✅ ${t('what_to_do')}</h3><ul>${L(m.whatToDo).map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>
-    </div>
-  </div>
-
-  <div class="card">
-    <h2>🕵️ ${t('sim_title')}</h2>
-    <p class="muted">${t('sim_hint')}</p>
-    <div class="phone">
-      <div class="phone-from">${esc(L(m.sim.from))}</div>
-      <div class="bubble">
-        ${m.sim.segments.map((s, i) => `<button type="button" class="seg-btn" data-i="${i}">${esc(L(s))}</button>`).join('')}
+    <div class="lesson-body">
+      <div class="lesson-story">
+        <h2>${t('how_it_works')}</h2>
+        <p>${esc(L(m.how))}</p>
+      </div>
+      <div class="lesson-lists">
+        <div><h3>${t('red_flags')}</h3><ul class="checklist flags-list">${L(m.redFlags).map(x => `<li>${icon('flag')}<span>${esc(x)}</span></li>`).join('')}</ul></div>
+        <div><h3>${t('what_to_do')}</h3><ul class="checklist todo-list">${L(m.whatToDo).map(x => `<li>${icon('check')}<span>${esc(x)}</span></li>`).join('')}</ul></div>
       </div>
     </div>
-    <div class="sim-status"><b>${t('sim_found')}: <span id="simCount">0</span>/${flags}</b>
-      <button class="btn ghost small" id="simAll">${t('sim_show_all')}</button></div>
-    <ul class="sim-log" id="simLog" aria-live="polite"></ul>
-  </div>
 
-  <div class="card center">
-    <a class="btn primary lg" href="#/quiz/${m.id}">📝 ${t('take_quiz')} (3)</a>
-  </div>`;
+    <section class="sim on-dark" aria-labelledby="simTitle">
+      <div class="sim-art">${guilloche({ opacity: .14 })}</div>
+      <div>
+        <h2 id="simTitle">${t('sim_title')}</h2>
+        <p>${t('sim_hint')}</p>
+        <div class="sim-score">
+          <b>${t('sim_found')}: <span id="simCount">0</span>/${flags}</b>
+          <div class="segments" style="--n:${flags}" id="simSegs" aria-hidden="true">${'<i></i>'.repeat(flags)}</div>
+        </div>
+        <ul class="sim-log" id="simLog" aria-live="polite"></ul>
+        <p class="sim-empty" id="simEmpty">${t('sim_empty')}</p>
+        <div id="simWin"></div>
+        <button class="btn sm on-dark-ghost" id="simAll" type="button" style="margin-top:14px">${icon('eye')}${t('sim_show_all')}</button>
+      </div>
+      <div class="phone">
+        <div class="phone-from"><span class="av">${icon('user')}</span>${esc(L(m.sim.from))}</div>
+        <div class="bubble">
+          ${m.sim.segments.map((s, i) => `<button type="button" class="seg-btn" data-i="${i}">${esc(L(s))}</button>`).join('')}
+        </div>
+      </div>
+    </section>
+
+    <div class="slip quiz-cta">
+      <div><h2>${t('quiz_cta_title')}</h2><p>${t('quiz_cta_text')}</p></div>
+      <a class="btn primary lg" href="#/quiz/${m.id}">${t('take_quiz')}</a>
+    </div>
+  </div>`);
 
   const found = new Set();
   const reveal = (i, silent) => {
@@ -615,10 +993,16 @@ function renderModule(id) {
       if (found.has(i)) return;
       found.add(i);
       btn.classList.add('flagged');
-      $('#simLog').insertAdjacentHTML('beforeend', `<li class="flag">🚩 <b>“${esc(L(s).trim())}”</b> — ${esc(L(s.flag))}</li>`);
+      btn.setAttribute('aria-pressed', 'true');
+      $('#simEmpty').hidden = true;
+      $('#simLog').insertAdjacentHTML('beforeend', `<li>${icon('flag')}<span><q>${esc(L(s).trim())}</q> ${esc(L(s.flag))}</span></li>`);
       $('#simCount').textContent = found.size;
-      if (found.size === flags && !silent) toast(t('sim_all_found'));
-    } else if (!silent) {
+      $$('#simSegs i').forEach((el, k) => el.classList.toggle('on', k < found.size));
+      if (found.size === flags) {
+        $('#simWin').innerHTML = `<p class="sim-win">${icon('trophy')}${silent ? t('sim_all_shown') : t('sim_all_found')}</p>`;
+        $('#simAll').hidden = true;
+      }
+    } else if (!silent && !btn.classList.contains('normal')) {
       btn.classList.add('normal');
       toast(t('sim_normal'), 'info');
     }
@@ -635,22 +1019,23 @@ async function renderQuiz(id) {
 
   let qi = 0, score = 0;
   const total = m.quiz.length;
+  const letters = LANG === 'hi' ? ['क', 'ख', 'ग', 'घ', 'ङ'] : ['A', 'B', 'C', 'D', 'E'];
 
   const draw = () => {
     const q = m.quiz[qi];
-    view().innerHTML = `
-    <a class="back" href="#/learn/${m.id}">← ${t('back_to_lesson')}</a>
-    <div class="card quiz">
-      <div class="quiz-top">
-        <span class="muted">${m.icon} ${esc(L(m.title))} · ${t('quiz_q_of', { n: qi + 1, total })}</span>
-        <div class="bar"><div style="width:${(qi / total) * 100}%"></div></div>
+    setView(`
+    <div class="wrap page">
+      <div class="quiz">
+        <a class="back" href="#/learn/${m.id}">${icon('arrowLeft')}${t('back_to_lesson')}</a>
+        <div class="quiz-top"><span>${esc(L(m.title))}</span><span>${t('quiz_q_of', { n: qi + 1, total })}</span></div>
+        <div class="segments" style="--n:${total}" aria-hidden="true">${m.quiz.map((_, k) => `<i class="${k < qi ? 'on' : k === qi ? 'now' : ''}"></i>`).join('')}</div>
+        <h1 id="qText">${esc(L(q.q))}</h1>
+        <div class="options" role="group" aria-labelledby="qText">
+          ${L(q.options).map((o, i) => `<button type="button" class="option" data-i="${i}"><span class="letter" aria-hidden="true">${letters[i]}</span><span>${esc(o)}</span>${icon('check')}</button>`).join('')}
+        </div>
+        <div id="qFeedback" class="feedback" aria-live="polite"></div>
       </div>
-      <h2 id="qText">${esc(L(q.q))}</h2>
-      <div class="options" role="group" aria-labelledby="qText">
-        ${L(q.options).map((o, i) => `<button type="button" class="option" data-i="${i}">${esc(o)}</button>`).join('')}
-      </div>
-      <div id="qFeedback" aria-live="polite"></div>
-    </div>`;
+    </div>`);
 
     $$('.option').forEach(b => b.addEventListener('click', () => {
       const pick = +b.dataset.i;
@@ -658,35 +1043,40 @@ async function renderQuiz(id) {
       if (ok) score++;
       $$('.option').forEach(x => {
         x.disabled = true;
-        if (+x.dataset.i === q.answer) x.classList.add('right');
-        else if (+x.dataset.i === pick) x.classList.add('wrong');
+        const k = +x.dataset.i;
+        if (k === q.answer) x.classList.add('right');
+        else if (k === pick) { x.classList.add('wrong'); x.querySelector('.ic').outerHTML = icon('x'); }
+        else x.classList.add('dim');
       });
       const last = qi === total - 1;
       $('#qFeedback').innerHTML = `
-        <div class="alert ${ok ? 'success' : 'error'}"><b>${ok ? t('quiz_correct') : t('quiz_wrong')}</b> ${esc(L(q.explain))}</div>
-        <div class="actions"><button class="btn primary" id="qNext">${last ? t('quiz_finish') : t('quiz_next')} →</button></div>`;
+        <div class="note ${ok ? 'success' : 'error'}">${icon(ok ? 'check' : 'info')}<p><b>${ok ? t('quiz_correct') : t('quiz_wrong')}</b> ${esc(L(q.explain))}</p></div>
+        <div class="actions"><button class="btn primary lg" id="qNext" type="button">${last ? t('quiz_finish') : t('quiz_next')}${icon('arrowRight')}</button></div>`;
       $('#qNext').focus();
-      $('#qNext').addEventListener('click', () => { if (last) finish(); else { qi++; draw(); } });
+      $('#qNext').addEventListener('click', () => { if (last) finish(); else { qi++; draw(); $('#qText').setAttribute('tabindex', '-1'); $('#qText').focus(); } });
     }));
   };
 
   const finish = async () => {
-    view().innerHTML = `<div class="loading">${t('loading')}</div>`;
+    view().innerHTML = `<div class="loading" role="status">${t('loading')}</div>`;
     try {
       await DB.addAttempt({ learnerId: learner.id, learnerName: learner.name, moduleId: m.id, score, total });
     } catch (e) { console.error(e); toast(t('error_generic'), 'warn'); }
     const pass = score >= 2;
-    view().innerHTML = `
-    <div class="card success-card">
-      <div class="big-icon">${score === total ? '🏆' : pass ? '🎉' : '💪'}</div>
-      <h1>${t('quiz_result', { score, total })}</h1>
-      <p>${pass ? t('quiz_pass') : t('quiz_fail')}</p>
-      <div class="actions center">
-        <button class="btn secondary" id="retry">↻ ${t('quiz_retry')}</button>
-        <a class="btn primary" href="#/learn">${t('back_to_modules')}</a>
-        <a class="btn ghost" href="#/progress">${t('view_progress')}</a>
+    setView(`
+    <div class="wrap page">
+      <div class="score-card">
+        ${dotsHtml(score, total)}
+        <div class="score-big" aria-hidden="true">${score}<span>/${total}</span></div>
+        <h1>${score === total ? t('quiz_perfect') : pass ? t('quiz_pass') : t('quiz_fail_title')}</h1>
+        <p>${t('quiz_result', { score, total })} ${pass ? t('quiz_pass_more') : t('quiz_fail')}</p>
+        <div class="actions">
+          <button class="btn ghost" id="retry" type="button">${icon('refresh')}${t('quiz_retry')}</button>
+          <a class="btn primary" href="#/learn">${t('back_to_modules')}</a>
+          <a class="btn quiet" href="#/progress">${t('view_progress')}</a>
+        </div>
       </div>
-    </div>`;
+    </div>`);
     $('#retry').addEventListener('click', () => renderQuiz(id));
   };
 
@@ -698,42 +1088,42 @@ async function renderProgress() {
   if (!learner) return nameForm(renderProgress);
   const attempts = await DB.listAttempts(learner.id);
   const p = progressFrom(attempts);
-  const pct = Math.round(p.done.length / MODULES.length * 100);
 
-  view().innerHTML = `
-  <a class="back" href="#/learn">← ${t('back_to_modules')}</a>
-  <section class="page-head"><h1>📊 ${t('progress_title')}</h1><p>${esc(learner.name)}</p></section>
+  setView(`
+  <div class="wrap page">
+    <a class="back" href="#/learn">${icon('arrowLeft')}${t('back_to_modules')}</a>
+    <header class="page-head"><h1>${t('progress_title')}</h1><p>${esc(learner.name)}</p></header>
 
-  ${p.done.length === MODULES.length ? `<div class="card champion">🏆 ${t('champion')}</div>` : ''}
+    ${p.done.length === MODULES.length ? `<div class="champion">${icon('trophy')}<span>${t('champion')}</span></div>` : ''}
 
-  <section class="stats">
-    <div class="stat"><b>${p.done.length}/${MODULES.length}</b><span>${t('modules_done')}</span></div>
-    <div class="stat"><b>${pct}%</b><span>${t('modules_done')} %</span></div>
-    <div class="stat"><b>${p.avg}%</b><span>${t('avg_score')}</span></div>
-    <div class="stat"><b>${attempts.length}</b><span>${t('stat_quizzes')}</span></div>
-  </section>
+    <p class="progress-sentence">${t('progress_done', { done: `<b>${p.done.length}</b>`, total: `<b>${MODULES.length}</b>` })}
+      ${attempts.length ? tp('progress_avg', attempts.length, { avg: `<b>${p.avg}%</b>`, n: `<b>${attempts.length}</b>` }) : t('no_history')}</p>
 
-  <div class="card">
-    <div class="module-progress">
-      ${MODULES.map(m => `
-        <div class="mp-row">
-          <span>${m.icon} ${esc(L(m.title))}</span>
-          <span>${p.done.includes(m.id) ? `<span class="badge st-resolved">✓ ${t('completed_badge')}</span>` : p.best[m.id] != null ? `${p.best[m.id]}/3` : '—'}</span>
-        </div>`).join('')}
+    <div class="progress-grid">
+      <section aria-labelledby="ladderTitle">
+        <h2 class="sub-title" id="ladderTitle">${t('lessons_label')}</h2>
+        <ul class="ladder">
+          ${MODULES.map(m => `
+            <li class="${p.done.includes(m.id) ? 'done' : ''}">
+              <span class="syl-icon">${scamIcon(m.id)}</span>
+              <a href="#/learn/${m.id}">${esc(L(m.title))}</a>
+              <span>${p.done.includes(m.id) ? `<span class="badge st-resolved">${t('completed_badge')}</span>` : p.best[m.id] != null ? dotsHtml(p.best[m.id]) : `<span class="muted small">${t('not_started')}</span>`}</span>
+            </li>`).join('')}
+        </ul>
+      </section>
+      <section aria-labelledby="histTitle">
+        <h2 class="sub-title" id="histTitle">${t('history_title')}</h2>
+        ${attempts.length ? `
+        <div class="table-wrap"><table>
+          <thead><tr><th scope="col">${t('th_module')}</th><th scope="col" class="num">${t('th_score')}</th><th scope="col">${t('th_date')}</th></tr></thead>
+          <tbody>${attempts.map(a => `
+            <tr><td>${esc(L(moduleById(a.moduleId)?.title))}</td>
+                <td class="num"><b class="${a.score >= 2 ? 'ok' : 'bad'}">${a.score}/${a.total}</b></td>
+                <td>${fmtDateTime(a.at)}</td></tr>`).join('')}
+          </tbody></table></div>` : `<div class="empty">${icon('learn')}<p><b>${t('no_history')}</b>${t('no_history_cta')}</p></div>`}
+      </section>
     </div>
-  </div>
-
-  <div class="card">
-    <h2>${t('history_title')}</h2>
-    ${attempts.length ? `
-    <div class="table-wrap"><table>
-      <thead><tr><th>${t('th_module')}</th><th>${t('th_score')}</th><th>${t('th_date')}</th></tr></thead>
-      <tbody>${attempts.map(a => `
-        <tr><td>${esc(L(moduleById(a.moduleId)?.title))}</td>
-            <td><b class="${a.score >= 2 ? 'ok' : 'bad'}">${a.score}/${a.total}</b></td>
-            <td>${fmtDateTime(a.at)}</td></tr>`).join('')}
-      </tbody></table></div>` : `<p class="muted">${t('no_history')}</p>`}
-  </div>`;
+  </div>`);
 }
 
 /* =========================================================
@@ -744,22 +1134,28 @@ const isAdmin = () => sessionStorage.getItem('ck_admin') === '1';
 let adminFilter = { status: '', category: '', q: '' };
 
 function adminLogin(after) {
-  view().innerHTML = `
-  <section class="page-head"><h1>🔐 ${t('admin_title')}</h1><p>${t('admin_login_sub')}</p></section>
-  <form class="card inline-form" id="loginForm">
-    <label for="pass" class="field-label">${t('passcode')}</label>
-    <div class="inline-row">
-      <input type="password" id="pass" autocomplete="current-password" required>
-      <button class="btn primary" type="submit">${t('login_btn')}</button>
-    </div>
-    <div id="loginErr" class="alert error" role="alert" hidden>${t('wrong_pass')}</div>
-    <p class="muted small">${t('demo_pass_hint')}</p>
-  </form>`;
+  setView(`
+  <div class="wrap page">
+    <form class="slip admin-login" id="loginForm">
+      <div class="lock">${icon('lock')}</div>
+      <h1 class="section-title">${t('admin_title')}</h1>
+      <p class="muted">${t('admin_login_sub')}</p>
+      <div class="field" style="margin-top:22px">
+        <label for="pass">${t('passcode')}</label>
+        <div class="inline-row">
+          <input type="password" id="pass" autocomplete="current-password" required aria-describedby="loginErr">
+          <button class="btn primary" type="submit">${t('login_btn')}</button>
+        </div>
+        <p id="loginErr" class="field-error" role="alert" hidden>${icon('alert')}<span>${t('wrong_pass')}</span></p>
+      </div>
+      <p class="hint">${t('demo_pass_hint')}</p>
+    </form>
+  </div>`);
   $('#pass').focus();
   $('#loginForm').addEventListener('submit', e => {
     e.preventDefault();
     if ($('#pass').value === window.ADMIN_PASSCODE) { sessionStorage.setItem('ck_admin', '1'); after(); }
-    else { $('#loginErr').hidden = false; $('#pass').select(); }
+    else { $('#loginErr').hidden = false; $('#pass').setAttribute('aria-invalid', 'true'); $('#pass').select(); }
   });
 }
 
@@ -772,54 +1168,65 @@ async function renderAdmin() {
   const maxCat = Math.max(1, ...byCat.map(x => x[1]));
   const lost = reports.reduce((s, r) => s + (Number(r.amount) || 0), 0);
 
-  view().innerHTML = `
-  <section class="page-head row-between">
-    <div><h1>🛡️ ${t('admin_title')}</h1></div>
-    <div class="actions">
-      <button class="btn ghost small" id="seedBtn">${t('load_demo')}</button>
-      <button class="btn ghost small" id="csvBtn">⬇ ${t('export_csv')}</button>
-      <button class="btn ghost small" id="logoutBtn">${t('logout')}</button>
+  setView(`
+  <div class="wrap page">
+    <header class="admin-head">
+      <div><h1>${t('admin_title')}</h1><p>${t('admin_sub')}</p></div>
+      <div class="actions">
+        <button class="btn sm ghost" id="seedBtn" type="button">${icon('database')}${t('load_demo')}</button>
+        <button class="btn sm ghost" id="csvBtn" type="button">${icon('download')}${t('export_csv')}</button>
+        <button class="btn sm quiet" id="logoutBtn" type="button">${icon('logout')}${t('logout')}</button>
+      </div>
+    </header>
+
+    <section class="kpis" aria-label="${esc(t('filter_status'))}">
+      <div class="kpi"><span>${t('total')}</span><b>${reports.length}</b></div>
+      ${STATUSES.slice(0, 4).map(s => `<button class="kpi st-filter ${adminFilter.status === s ? 'on' : ''}" data-status="${s}" type="button" aria-pressed="${adminFilter.status === s}"><span class="st-${s}" style="background:none"><i class="sw"></i>${t('status_' + s)}</span><b>${counts[s]}</b></button>`).join('')}
+    </section>
+
+    <div class="admin-grid">
+      <section class="slip admin-panel">
+        <h2>${t('by_category')}</h2>
+        <div class="bars">
+          ${byCat.map(([c, n]) => `
+            <div class="bar-row"><span>${t('cat_' + c)}</span>
+              <div class="bar-track"><div class="bar-fill" style="width:${(n / maxCat) * 100}%"></div></div><b>${n}</b></div>`).join('') || `<div class="empty">${icon('info')}<p>${t('no_reports')}</p></div>`}
+        </div>
+      </section>
+      <section class="slip admin-panel money-panel">
+        <div>
+          <h2>${t('money_lost')}</h2>
+          <div class="money-big">${money(lost)}</div>
+        </div>
+        <div class="money-split">
+          <span><b>${counts.resolved}</b> ${t('status_resolved')}</span>
+          <span><b>${counts.closed}</b> ${t('status_closed')}</span>
+        </div>
+      </section>
     </div>
-  </section>
 
-  <section class="stats five">
-    <div class="stat"><b>${reports.length}</b><span>${t('total')}</span></div>
-    ${STATUSES.slice(0, 4).map(s => `<button class="stat st-filter ${adminFilter.status === s ? 'on' : ''}" data-status="${s}"><b>${counts[s]}</b><span>${t('status_' + s)}</span></button>`).join('')}
-  </section>
-
-  <div class="two-col">
-    <div class="card">
-      <h3>${t('by_category')}</h3>
-      <div class="bars">
-        ${byCat.map(([c, n]) => `
-          <div class="bar-row"><span>${t('cat_' + c)}</span>
-            <div class="bar-track"><div class="bar-fill" style="width:${(n / maxCat) * 100}%"></div></div><b>${n}</b></div>`).join('') || `<p class="muted">${t('no_reports')}</p>`}
+    <div class="filters">
+      <div class="field">
+        <label for="fStatus">${t('filter_status')}</label>
+        <select id="fStatus"><option value="">${t('all')}</option>${STATUSES.map(s => `<option value="${s}" ${adminFilter.status === s ? 'selected' : ''}>${t('status_' + s)}</option>`).join('')}</select>
+      </div>
+      <div class="field">
+        <label for="fCat">${t('filter_category')}</label>
+        <select id="fCat"><option value="">${t('all')}</option>${CATEGORIES.map(c => `<option value="${c}" ${adminFilter.category === c ? 'selected' : ''}>${t('cat_' + c)}</option>`).join('')}</select>
+      </div>
+      <div class="field">
+        <label for="fQ">${t('search_label')}</label>
+        <div class="search-wrap">${icon('search')}<input id="fQ" type="search" placeholder="${esc(t('search_ph'))}" value="${esc(adminFilter.q)}"></div>
       </div>
     </div>
-    <div class="card money-card">
-      <h3>${t('money_lost')}</h3>
-      <div class="money-big">${money(lost)}</div>
-      <p class="muted small">${counts.closed} ${t('status_closed').toLowerCase()} · ${counts.resolved} ${t('status_resolved').toLowerCase()}</p>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="filters">
-      <label>${t('filter_status')}
-        <select id="fStatus"><option value="">${t('all')}</option>${STATUSES.map(s => `<option value="${s}" ${adminFilter.status === s ? 'selected' : ''}>${t('status_' + s)}</option>`).join('')}</select>
-      </label>
-      <label>${t('filter_category')}
-        <select id="fCat"><option value="">${t('all')}</option>${CATEGORIES.map(c => `<option value="${c}" ${adminFilter.category === c ? 'selected' : ''}>${t('cat_' + c)}</option>`).join('')}</select>
-      </label>
-      <label class="grow">&nbsp;<input id="fQ" type="search" placeholder="${esc(t('search_ph'))}" value="${esc(adminFilter.q)}"></label>
-    </div>
     <div class="table-wrap">
-      <table>
-        <thead><tr><th>${t('th_id')}</th><th>${t('th_date')}</th><th>${t('th_category')}</th><th>${t('th_amount')}</th><th>${t('th_status')}</th><th></th></tr></thead>
+      <table class="admin-table">
+        <thead><tr><th scope="col">${t('th_id')}</th><th scope="col">${t('th_date')}</th><th scope="col">${t('th_category')}</th><th scope="col" class="num">${t('th_amount')}</th><th scope="col">${t('th_status')}</th><th scope="col"><span class="sr-only">${t('open_btn')}</span></th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
     </div>
-  </div>`;
+    <p class="rows-count" id="rowsCount" aria-live="polite"></p>
+  </div>`);
 
   const drawRows = () => {
     const q = adminFilter.q.toLowerCase();
@@ -829,13 +1236,14 @@ async function renderAdmin() {
       (!q || r.id.toLowerCase().includes(q) || (r.description || '').toLowerCase().includes(q) || (r.name || '').toLowerCase().includes(q)));
     $('#rows').innerHTML = list.length ? list.map(r => `
       <tr>
-        <td><code>${esc(r.id)}</code></td>
+        <td><a class="id-cell" href="#/admin/${esc(r.id)}">${esc(r.id)}</a><span class="desc-snip">${esc(r.description)}</span></td>
         <td>${fmtDate(r.createdAt)}</td>
         <td>${t('cat_' + r.category)}</td>
-        <td>${r.amount ? money(r.amount) : '—'}</td>
+        <td class="num">${r.amount ? money(r.amount) : '—'}</td>
         <td>${statusBadge(r.status)}</td>
-        <td><a class="btn small secondary" href="#/admin/${esc(r.id)}">${t('open_btn')}</a></td>
-      </tr>`).join('') : `<tr><td colspan="6" class="muted center">${t('no_reports')}</td></tr>`;
+        <td><a class="btn sm ghost" href="#/admin/${esc(r.id)}" aria-label="${esc(t('open_btn'))} ${esc(r.id)}">${t('open_btn')}</a></td>
+      </tr>`).join('') : `<tr><td colspan="6"><div class="empty" style="margin:8px 0">${icon('search')}<p>${t('no_reports')}</p></div></td></tr>`;
+    $('#rowsCount').textContent = t('rows_count', { n: list.length, total: reports.length });
   };
   drawRows();
 
@@ -846,7 +1254,11 @@ async function renderAdmin() {
     adminFilter.status = adminFilter.status === b.dataset.status ? '' : b.dataset.status; renderAdmin();
   }));
   $('#logoutBtn').addEventListener('click', () => { sessionStorage.removeItem('ck_admin'); location.hash = '#/'; });
-  $('#seedBtn').addEventListener('click', async () => { await DB.seedDemo(); toast(t('demo_loaded')); renderAdmin(); });
+  $('#seedBtn').addEventListener('click', async () => {
+    const b = $('#seedBtn'); b.disabled = true;
+    try { await DB.seedDemo(); toast(t('demo_loaded')); renderAdmin(); }
+    catch (e) { console.error(e); toast(t('error_generic'), 'warn'); b.disabled = false; }
+  });
   $('#csvBtn').addEventListener('click', () => exportCsv(reports));
 }
 
@@ -865,59 +1277,62 @@ function exportCsv(reports) {
 async function renderAdminReport(id) {
   if (!isAdmin()) return adminLogin(() => renderAdminReport(id));
   const r = await DB.getReport(id);
-  if (!r) { view().innerHTML = `<a class="back" href="#/admin">← ${t('back')}</a><div class="card alert error">${t('track_not_found')}</div>`; return; }
+  if (!r) {
+    setView(`<div class="wrap page"><a class="back" href="#/admin">${icon('arrowLeft')}${t('back')}</a><div class="empty" role="alert">${icon('search')}<p><b>${t('track_not_found_title', { id: esc(String(id).toUpperCase()) })}</b>${t('track_not_found')}</p></div></div>`);
+    return;
+  }
   const ev = typeof r.evidence === 'string' && r.evidence.startsWith('data:image/') ? r.evidence : null;
 
-  view().innerHTML = `
-  <a class="back" href="#/admin">← ${t('back')}</a>
-  <div class="card">
-    <div class="report-head">
-      <div><span class="muted small">ID</span><div class="tracking-id sm">${esc(r.id)}</div></div>
-      ${statusBadge(r.status)}
+  setView(`
+  <div class="wrap page">
+    <a class="back" href="#/admin">${icon('arrowLeft')}${t('back')}</a>
+    <div class="case-head" style="margin-bottom:0">
+      <div><small>${t('tracking_id')}</small><div class="tracking-id sm">${esc(r.id)}</div></div>
+      ${statusBadge(r.status, 'lg')}
     </div>
-    <dl class="meta">
-      <div><dt>${t('category')}</dt><dd>${t('cat_' + r.category)}</dd></div>
-      <div><dt>${t('f_date')}</dt><dd>${fmtDate(r.incidentDate)}</dd></div>
-      <div><dt>${t('reported_on')}</dt><dd>${fmtDateTime(r.createdAt)}</dd></div>
-      <div><dt>${t('amount')}</dt><dd>${r.amount ? money(r.amount) : '—'}</dd></div>
-      <div><dt>${t('reporter')}</dt><dd>${esc(r.name) || `<span class="muted">${t('anonymous')}</span>`}</dd></div>
-      <div><dt>${t('contact')}</dt><dd>${esc(r.contact) || `<span class="muted">${t('anonymous')}</span>`}</dd></div>
-      ${r.riskScore != null ? `<div><dt>${t('risk_score')}</dt><dd>${r.riskScore}/100</dd></div>` : ''}
-    </dl>
-    <h3>${t('description')}</h3>
-    <div class="msg-box">${esc(r.description)}</div>
-    <h3>${t('evidence')}</h3>
-    ${ev ? `<a href="${ev}" target="_blank" rel="noopener"><img class="evidence" src="${ev}" alt="${esc(r.evidenceName || t('evidence'))}"></a>` : `<p class="muted">${t('no_evidence')}</p>`}
-  </div>
+    ${caseMeta(r, true)}
 
-  <div class="two-col">
-    <form class="card" id="updForm">
-      <h3>${t('update_title')}</h3>
-      <div class="field">
-        <label for="uStatus">${t('new_status')}</label>
-        <select id="uStatus">${STATUSES.map(s => `<option value="${s}" ${s === r.status ? 'selected' : ''}>${t('status_' + s)}</option>`).join('')}</select>
+    <div class="case-layout" style="margin-top:28px">
+      <div class="stack">
+        <section class="slip">
+          <h2 class="sub-title">${t('description')}</h2>
+          <div class="desc-box">${esc(r.description)}</div>
+          <h2 class="sub-title" style="margin-top:24px">${t('evidence')}</h2>
+          ${ev ? `<a href="${ev}" target="_blank" rel="noopener"><img class="evidence-img" src="${ev}" alt="${esc(r.evidenceName || t('evidence'))}"></a>` : `<div class="empty">${icon('image')}<p>${t('no_evidence')}</p></div>`}
+        </section>
+        <section class="slip">
+          <h2 class="sub-title">${t('timeline_title')}</h2>
+          ${journeyHtml(r)}
+          <h2 class="sub-title">${t('notes_title')}</h2>
+          ${notesHtml(r)}
+        </section>
       </div>
-      <div class="field">
-        <label for="uNote">${t('note_label')}</label>
-        <textarea id="uNote" rows="4" placeholder="${esc(t('note_ph'))}" maxlength="600"></textarea>
-      </div>
-      <div class="actions"><button class="btn primary" type="submit" id="uSave">${t('save_update')}</button></div>
-    </form>
-    <div class="card">
-      <h3>${t('timeline_title')}</h3>
-      ${timelineHtml(r)}
-      <h3>${t('notes_title')}</h3>
-      ${notesHtml(r)}
+
+      <form class="slip update-form" id="updForm">
+        <h2 class="sub-title">${t('update_title')}</h2>
+        <fieldset class="status-pick">
+          <legend class="field-label">${t('new_status')}</legend>
+          ${STATUSES.map(s => `
+            <label><input type="radio" name="uStatus" value="${s}" ${s === r.status ? 'checked' : ''}>
+              <span>${statusBadge(s)}${s === r.status ? `<small>${t('current_status')}</small>` : ''}</span></label>`).join('')}
+        </fieldset>
+        <div class="field">
+          <label for="uNote">${t('note_label')}</label>
+          <textarea id="uNote" rows="4" placeholder="${esc(t('note_ph'))}" maxlength="600"></textarea>
+          <span class="hint">${t('note_hint')}</span>
+        </div>
+        <button class="btn primary block" type="submit" id="uSave">${t('save_update')}</button>
+      </form>
     </div>
-  </div>`;
+  </div>`);
 
   $('#updForm').addEventListener('submit', async e => {
     e.preventDefault();
-    const status = $('#uStatus').value, note = $('#uNote').value.trim();
-    if (status === r.status && !note) { toast(t('err_note'), 'warn'); return; }
-    $('#uSave').disabled = true;
+    const status = $('input[name="uStatus"]:checked').value, note = $('#uNote').value.trim();
+    if (status === r.status && !note) { toast(t('err_note'), 'warn'); $('#uNote').focus(); return; }
+    const b = $('#uSave'); b.disabled = true; b.classList.add('is-busy');
     try { await DB.updateReport(r.id, { status, note }); toast(t('saved')); renderAdminReport(r.id); }
-    catch (ex) { console.error(ex); toast(t('error_generic'), 'warn'); $('#uSave').disabled = false; }
+    catch (ex) { console.error(ex); toast(t('error_generic'), 'warn'); b.disabled = false; b.classList.remove('is-busy'); }
   });
 }
 
@@ -926,6 +1341,8 @@ async function renderAdminReport(id) {
    ========================================================= */
 (async function start() {
   setLang(LANG);
+  paintShellOnce();
+  setupTooltips();
   await DB.init();
   applyShellText();
 
@@ -933,10 +1350,6 @@ async function renderAdminReport(id) {
     setLang(LANG === 'en' ? 'hi' : 'en');
     applyShellText();
     router();
-  });
-  $('#menuBtn').addEventListener('click', () => {
-    const open = $('#nav').classList.toggle('open');
-    $('#menuBtn').setAttribute('aria-expanded', String(open));
   });
 
   window.addEventListener('hashchange', router);
