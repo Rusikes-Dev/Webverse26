@@ -301,7 +301,7 @@ let checkType = 'auto';
 
 function renderCheck() {
   const types = ['auto', 'link', 'message', 'email'];
-  const watch = [['otp', 'watch_otp'], ['link', 'watch_links'], ['alert', 'watch_threat'], ['qr', 'watch_money'], ['otp', 'watch_remote'], ['arrest', 'watch_arrest']];
+  const watch = [['otp', 'watch_otp'], ['link', 'watch_links'], ['alert', 'watch_threat'], ['qr', 'watch_money'], ['otp', 'watch_remote'], ['arrest', 'watch_arrest'], ['calendar', 'watch_live']];
 
   setView(`
   <div class="wrap page">
@@ -368,7 +368,11 @@ function renderCheck() {
   input.addEventListener('input', clearInputError);
   input.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) runCheck(); });
 
-  if (lastCheck) showResult(Checker.analyze(lastCheck.text, checkType, LANG), false);
+  if (lastCheck) {
+    const base = Checker.analyze(lastCheck.text, checkType, LANG);
+    showResult(base, false);
+    startLive(base, Intel.check(base.urls));   // answers instantly from cache
+  }
 }
 
 function clearInputError() {
@@ -392,6 +396,7 @@ function runCheck() {
   const res = Checker.analyze(text, checkType, LANG);
   lastCheck = res;
   DB.incrementChecks();
+  const livePromise = Intel.check(res.urls);   // only the links are sent, never the text
 
   // A short, visible pass over the text so people see that something was read.
   // The analysis itself is already complete — this delay is presentation only.
@@ -410,7 +415,59 @@ function runCheck() {
     $('span', btn).textContent = t('check_btn');
     showResult(res, true);
     $('#chkResult').scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    startLive(res, livePromise);
   }, delay);
+}
+
+// Waits for the live link checks, then re-draws the result with them merged in.
+async function startLive(base, promise) {
+  let live = null;
+  try { live = await promise; } catch (e) { console.warn(e); }
+  if (!live) return;
+  // ignore if the person has since checked something else or left the page
+  if (!lastCheck || lastCheck.text !== base.text || !$('#chkResult')) return;
+  const merged = Intel.merge(base, live);
+  merged.prevScore = base.score;
+  lastCheck = merged;
+  showResult(merged, merged.score !== base.score);
+}
+
+function liveHtml(res) {
+  const okUrls = res.urls.filter(u => u.ok).slice(0, 5);
+  if (!okUrls.length) return '';
+  const live = res.live;
+  const sub = (!live && Intel.sbEnabled) || (live && live.sbEnabled) ? t('live_sub') : t('live_sub_nosb');
+  const fact = (cls, ic, text) => `<li class="lf lf-${cls}">${icon(ic)}<span>${text}</span></li>`;
+  const ageText = (a) => {
+    const date = fmtDate(a.created);
+    if (a.days < 1) return t('live_age_today');
+    if (a.days < 90) return tp('live_age_days', a.days, { date });
+    if (a.days < 365) return tp('live_age_months', Math.floor(a.days / 30.44), { date });
+    return tp('live_age_years', Math.floor(a.days / 365.25), { date });
+  };
+  const rows = !live
+    ? okUrls.map(u => `<div class="live-row is-loading"><div class="live-domain">${esc(u.domain)}</div><ul class="live-facts"><li class="lf lf-muted"><span class="live-spin" aria-hidden="true"></span><span>${t('live_loading')}</span></li></ul></div>`).join('')
+    : live.rows.map(r => {
+        const facts = [];
+        if (r.sb.status === 'listed') facts.push(fact('bad', 'alert', t('live_sb_listed', { types: r.sb.types.map(x => t('threat_' + x) === 'threat_' + x ? t('threat_other') : t('threat_' + x)).join(', ') })));
+        else if (r.sb.status === 'not_listed') facts.push(fact('neutral', 'search', t('live_sb_clear')));
+        else if (r.sb.status === 'error') facts.push(fact('muted', 'info', t('live_sb_error')));
+        const a = r.age;
+        if (a.status === 'ok') facts.push(fact(a.days < 30 && !r.isShort ? 'bad' : a.days < 90 && !r.isShort ? 'warn' : 'neutral', 'calendar', ageText(a) + (r.isShort ? ` <span class="muted">${t('live_age_short')}</span>` : '')));
+        else if (a.status === 'unknown') facts.push(fact('muted', 'calendar', t('live_age_unknown')));
+        else if (a.status === 'skip') facts.push(fact('muted', 'calendar', t('live_age_ip')));
+        else facts.push(fact('muted', 'calendar', t('live_age_error')));
+        return `<div class="live-row"><div class="live-domain">${esc(r.domain)}</div><ul class="live-facts">${facts.join('')}</ul></div>`;
+      }).join('');
+  const up = live && res.prevScore != null && res.score > res.prevScore
+    ? `<p class="live-up">${icon('alert')}<span>${t('live_score_up', { from: res.prevScore, to: res.score })}</span></p>` : '';
+  return `
+    <section class="live" aria-labelledby="liveTitle" aria-busy="${live ? 'false' : 'true'}">
+      <h3 class="panel-title" id="liveTitle">${t('live_title')} <small>${sub}</small></h3>
+      <div class="live-box">${rows}</div>
+      ${up}
+      ${live && live.sbEnabled ? `<p class="live-note">${t('live_note')}</p>` : ''}
+    </section>`;
 }
 
 function stampSvg(score, level) {
@@ -437,7 +494,7 @@ function urlLineHtml(u) {
 
 function findingEvidence(f) {
   if (!f.detail) return '';
-  const isTextRule = !/^(url_|link$|email_)/.test(f.id);
+  const isTextRule = !/^(url_|link$|email_|live_)/.test(f.id);
   if (isTextRule) return `<div class="evidence">${f.detail.split(' · ').map(d => `<span class="hlmark">${esc(d)}</span>`).join(' ')}</div>`;
   return `<div class="evidence"><code>${esc(f.detail)}</code></div>`;
 }
@@ -508,6 +565,7 @@ function showResult(res, animate) {
         </div>
       </div>
       ${body}
+      ${liveHtml(res)}
       ${next.length ? `<h3 class="panel-title" style="margin-top:32px">${t('next_steps')}</h3><div class="next" style="margin-top:0">${next.join('')}</div>` : ''}
       <p class="disclaimer">${icon('info')}<span>${t('result_disclaimer')}</span></p>
     </section>`;
