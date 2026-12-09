@@ -82,6 +82,32 @@ Results feed into the risk score (listed by Google: +60; website under 7 / 30 / 
 
 **After uploading new files**, change the `?v=` number on the script and stylesheet links in `index.html` so browsers fetch the new versions.
 
+## 2c. Phase 2 — False positives, manual review and the Digital Defence Protocol
+
+**The problem:** the checker uses fixed rules, so a genuine message can be flagged. The real Income Tax PAN–Aadhaar reminder (with an official `incometax.gov.in` link) scores **Medium 35** because it says "account will be blocked".
+
+**How CyberKavach handles it**
+
+| Requirement | Where |
+|---|---|
+| User requests a review of the result | Checker result → **Request a review** (`#/review`), or **Track** page → "Disagree with the automated result?" (once per report) |
+| Reviewer classifies as suspicious / legitimate / inconclusive with a reason | Admin → open a report → **Manual classification** (reason is required) |
+| Status updates | Legitimate → **Cleared**, Inconclusive → **Under review** (stays unresolved), Suspicious → **In progress** / **Resolved**. Pre-selected, the reviewer can change it. |
+| Automated vs manual clearly distinguished | Every report shows two boxes side by side: **Automated result** (dashed, machine icon, locked) and **Manual review** (solid, person icon) |
+| Original automated result retained | Saved as a snapshot when the report is filed. `firestore.rules` rejects any change to it — even by reviewers. |
+| J.A.R.V.I.S. vs U.L.T.R.O.N. | Admin → **Open Defence Protocol** (`#/admin/defence`) |
+
+**Defence Protocol:** J.A.R.V.I.S. = reviewed and cleared (manual verdict: legitimate). U.L.T.R.O.N. = awaiting review, inconclusive, or confirmed suspicious. **Threat level** = open U.L.T.R.O.N. cases ÷ all cases × 100 (Low < 25, Guarded 25–49, High 50–74, Critical ≥ 75); the formula is shown on screen. **Automated vs manual** shows false positives caught, cases confirmed, cases the rules missed, inconclusive cases, an agreement rate and a full comparison table.
+
+**60-second demo (sample data)**
+1. Admin → sign in → **Load sample data** → **Open Defence Protocol**. Threat level: **High 55**. `CK-ITD5PN` is in U.L.T.R.O.N. → *Awaiting review* (automated: Medium 35).
+2. Open `CK-ITD5PN` → choose **Legitimate** (status switches to *Cleared*) → write a reason → **Save update**.
+3. The page shows: automated result still **Medium 35/100**, manual review **Legitimate**, and a **False positive** note.
+4. **Open Defence Protocol**: `CK-ITD5PN` is now in **J.A.R.V.I.S.** with a *Just moved* tag; threat level drops to **Guarded 45**; false positives caught goes from 1 to 2.
+5. Optional: open `CK-9TF1ZK`, mark **Inconclusive** → it stays in U.L.T.R.O.N. under *Inconclusive — kept unresolved*.
+
+Sample automated results are produced by the real rule engine at load time, not typed in.
+
 ## 3. Put it online (free)
 
 **Easiest: Netlify Drop**

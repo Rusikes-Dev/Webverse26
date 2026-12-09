@@ -4,9 +4,12 @@ rules_version = '2';
 // Paste this whole file into: Firebase console → Firestore Database → Rules → Publish.
 //
 // Who can do what
-//   Anyone          submit a report, look up ONE report by its tracking ID,
+//   Anyone          submit a report or a review request, look up ONE report by its
+//                   tracking ID, ask ONCE for a manual review of its automated result,
 //                   save quiz attempts, bump the public counters by 1
-//   Reviewers only  list all reports, change status, add notes, load sample data
+//   Reviewers only  list all reports, change status, add notes, classify a report as
+//                   suspicious / legitimate / inconclusive, load sample data
+//   Nobody          change a report's automated result after it is recorded, or delete reports
 //
 // A "reviewer" is a signed-in Firebase Auth user whose UID has a document in
 // the /admins collection. Only you can create those, in the Firebase console.
@@ -19,7 +22,27 @@ service cloud.firestore {
       return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
     function validStatus(s) {
-      return s in ['submitted', 'under_review', 'in_progress', 'resolved', 'closed'];
+      return s in ['submitted', 'under_review', 'in_progress', 'resolved', 'closed', 'cleared'];
+    }
+    // The rule-based result is frozen at report time — nobody may change it later.
+    function automatedUnchanged() {
+      return request.resource.data.get('automated', null) == resource.data.get('automated', null);
+    }
+    function validAutomated(a) {
+      return a == null || (a is map
+        && a.score is int && a.score >= 0 && a.score <= 100
+        && a.level in ['none', 'low', 'medium', 'high']
+        && a.get('findings', []) is list && a.get('findings', []).size() <= 40);
+    }
+    function validReviewRequest(rq) {
+      return rq == null || (rq is map
+        && rq.keys().hasOnly(['reason', 'at'])
+        && rq.reason is string && rq.reason.size() >= 10 && rq.reason.size() <= 1000);
+    }
+    function validReview(rv) {
+      return rv == null || (rv is map
+        && rv.verdict in ['suspicious', 'legitimate', 'inconclusive']
+        && rv.reason is string && rv.reason.size() >= 3 && rv.reason.size() <= 1000);
     }
 
     // ---- reviewer allow-list (managed only from the Firebase console) ----
@@ -30,6 +53,20 @@ service cloud.firestore {
 
     // ---- fraud reports ----
     match /reports/{id} {
+      function citizenRequestsReview() {
+        let d = request.resource.data;
+        let old = resource.data;
+        let n = old.get('notes', []).size();
+        return d.diff(old).affectedKeys().hasOnly(['reviewRequest', 'status', 'notes', 'updatedAt'])
+          && old.get('reviewRequest', null) == null
+          && d.reviewRequest != null
+          && validReviewRequest(d.reviewRequest)
+          && d.status == 'under_review'
+          && d.notes.size() == n + 1
+          && d.notes[0:n] == old.get('notes', [])
+          && d.notes[n].event == 'review_requested';
+      }
+
       // Tracking IDs are random (CK- + 6 characters), so looking one up needs the ID.
       allow get: if true;
       allow list: if isAdmin();
@@ -37,7 +74,10 @@ service cloud.firestore {
       allow create: if isAdmin() || (
            request.resource.data.keys().hasOnly(['id', 'category', 'description', 'incidentDate',
                'amount', 'name', 'contact', 'evidence', 'evidenceName', 'source', 'riskScore',
-               'status', 'notes', 'createdAt', 'updatedAt'])
+               'status', 'notes', 'createdAt', 'updatedAt', 'kind', 'automated', 'reviewRequest'])
+        && request.resource.data.get('kind', 'fraud') in ['fraud', 'review']
+        && validAutomated(request.resource.data.get('automated', null))
+        && validReviewRequest(request.resource.data.get('reviewRequest', null))
         && request.resource.data.id == id
         && id.matches('CK-[A-Z0-9]{6}')
         && request.resource.data.status == 'submitted'
@@ -46,7 +86,7 @@ service cloud.firestore {
         && request.resource.data.category is string
         && request.resource.data.category.size() <= 40
         && request.resource.data.description is string
-        && request.resource.data.description.size() >= 20
+        && request.resource.data.description.size() >= (request.resource.data.get('kind', 'fraud') == 'review' ? 1 : 20)
         && request.resource.data.description.size() <= 5000
         && (request.resource.data.get('name', '') == null || request.resource.data.get('name', '').size() <= 80)
         && (request.resource.data.get('contact', '') == null || request.resource.data.get('contact', '').size() <= 80)
@@ -56,7 +96,13 @@ service cloud.firestore {
                 && request.resource.data.evidence.matches('data:image/.*')))
       );
 
-      allow update: if isAdmin() && validStatus(request.resource.data.status);
+      // Reviewers: any status/note/verdict change, but never the automated result.
+      allow update: if (isAdmin()
+          && validStatus(request.resource.data.status)
+          && automatedUnchanged()
+          && validReview(request.resource.data.get('review', null)))
+        // Citizens (anyone holding the tracking ID): ask once for a manual review.
+        || citizenRequestsReview();
       allow delete: if false;
     }
 
